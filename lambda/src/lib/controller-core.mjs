@@ -249,8 +249,12 @@ export function createController({
     }
   }
 
+  // What a nap or a failed workload's release stops, for the manager's savings (R9a): described before the stop, never failing it.
+  const stoppedOf = (backends) => describeStopped(clients, backends).catch((err) => [{ kind: 'unknown', backend: 'all', reason: String(err?.message ?? err).slice(0, 200) }]);
+
   // A failed workload whose backends run for nothing is stopped like a nap and left asleep behind the waker, its failure
-  // kept (the last wake failed); requests wake it again, backed off (R7a, FinOps). A standalone workload's (no waker, no request) ends
+  // kept (the last wake failed); requests wake it again, backed off (R7a, FinOps). Its ASLEEP event says what it stopped and
+  // hibernated, as a nap's and as Google Cloud's release (the review's R9). A standalone workload's (no waker, no request) ends
   // its failure once asleep, is journaled as the person's nap when one asked it (`by`), and a release that fails is recorded as a
   // nap's failure, not thrown (the final review of plan 5, I1, I2, M1, M9, M10).
   async function release(workloadId, { by } = {}) {
@@ -260,10 +264,14 @@ export function createController({
     const cfg = await config(workloadId);
     const standalone = isStandalone(cfg);
     let records;
+    let stopped;
+    // The instances AWS accepted to hibernate, said in the ASLEEP event as a nap's.
+    const hibernated = [];
     try {
       const backends = await managedBackends(cfg);
       if (!standalone) await routeTo(cfg, 'waker', { allowIssues: true });
-      records = await sleepBackends(clients, backends, { sleep, now, deadline: now() + STOP_TIMEOUT_MS }, await stopOptions(cfg, run));
+      stopped = await stoppedOf(backends);
+      records = await sleepBackends(clients, backends, { sleep, now, deadline: now() + STOP_TIMEOUT_MS }, await stopOptions(cfg, run, hibernated));
       await revertInstanceTypes(ec2, backends.filter((b) => b.kind === 'instance').map((b) => b.id), log);
     } catch (err) {
       if (!standalone) throw err;
@@ -275,6 +283,7 @@ export function createController({
       remove: ['instanceTypes', ...(standalone ? RELEASED_REMOVE : [])],
       cause: standalone ? releaseCause(by) : 'failed-released',
       ...(standalone && by ? { by } : {}),
+      event: { stopped, ...(hibernated.length ? { hibernated } : {}) },
     });
     log.warn('FailedReleased', { workloadId, backends: records.length });
     return { state: asleep ? STATES.ASLEEP : 'SUPERSEDED' };
@@ -372,8 +381,7 @@ export function createController({
         log.info('NapAborted', { workloadId, ...(paused ? { reason: 'paused' } : {}) });
         return { state: STATES.AWAKE, aborted: true };
       }
-      // What the nap stops, for the manager's savings (R9a): described before the stop, never failing the nap.
-      stopped = await describeStopped(clients, backends).catch((err) => [{ kind: 'unknown', backend: 'all', reason: String(err?.message ?? err).slice(0, 200) }]);
+      stopped = await stoppedOf(backends);
       await sleepBackends(clients, backends, { sleep, now, deadline: now() + STOP_TIMEOUT_MS }, await stopOptions(cfg, committed, hibernated));
       // A fallback instance type is for one wake only (R7a, FinOps): stopped, an instance gets its own type back.
       await revertInstanceTypes(ec2, backends.filter((b) => b.kind === 'instance').map((b) => b.id), log);

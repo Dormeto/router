@@ -18,14 +18,15 @@ function setup({ run, instance = 'running', target = 'app' }) {
   const changes = [];
   const wrapped = withTransitionEvents(store, { stateChanged: async (c) => { changes.push(c); } }, { now: clock.now });
   const ecs = fakeEcs();
+  const ec2 = fakeEc2(cfg.instanceIds, { state: instance });
   const queued = [];
   const handler = createController({
-    store: wrapped, ec2: fakeEc2(cfg.instanceIds, { state: instance }), elbv2: fakeElbv2(cfg, { target }), cloudwatch: fakeCloudWatch([0, 0, 0]), autoscaling: fakeAutoScaling(),
+    store: wrapped, ec2, elbv2: fakeElbv2(cfg, { target }), cloudwatch: fakeCloudWatch([0, 0, 0]), autoscaling: fakeAutoScaling(),
     ecs, tagging: fakeTagging(ecs), appscaling: fakeAppScaling(), invokeSelf: async () => {}, queueWork: async (m) => { queued.push(m); },
     now: clock.now, sleep: clock.sleep, newId: () => 'w1', log: silentLog, router: { name: 'dmt-dev' },
   });
   const deliver = (m) => handler({ Records: [{ messageId: 'm', eventSource: 'aws:sqs', body: JSON.stringify(m) }] });
-  return { handler, store, wrapped, clock, cfg, changes, specs, queued, deliver };
+  return { handler, store, wrapped, clock, cfg, changes, specs, queued, deliver, ec2 };
 }
 const causes = (changes) => changes.map((c) => [c.to, c.cause ?? null]);
 
@@ -105,4 +106,28 @@ test('the event of a nap\'s end says what it stopped, for the manager\'s savings
   const asleep = s.changes.find((c) => c.to === STATES.ASLEEP);
   assert.deepEqual(asleep.stopped, s.cfg.instanceIds.map(() => ({ kind: 'ec2', type: 't3.medium', count: 1, os: 'Linux' })));
   assert.ok(!('stopped' in s.store.state.run), 'never in the store');
+});
+
+test('the event of a failed workload\'s release says what it stopped, as its nap\'s and as Google Cloud\'s release (the review\'s R9)', async () => {
+  const s = setup({ run: { state: STATES.FAILED, failedAt: 1, failure: '{"kind":"unhealthy"}' }, target: 'waker' });
+  assert.equal((await s.handler({ action: 'release', workloadId: 'demo' })).state, STATES.ASLEEP);
+  const [asleep] = s.changes;
+  assert.deepEqual([asleep.from, asleep.to, asleep.cause], [STATES.FAILED, STATES.ASLEEP, 'failed-released']);
+  assert.deepEqual(asleep.stopped, s.cfg.instanceIds.map(() => ({ kind: 'ec2', type: 't3.medium', count: 1, os: 'Linux' })));
+  assert.ok(!('hibernated' in asleep), 'only when the release hibernated some');
+  assert.ok(!('stopped' in s.store.state.run), 'never in the store');
+});
+
+test('a release that cannot describe a backend says it as unknown and still releases: described before the stop, never failing it', async () => {
+  const s = setup({ run: { state: STATES.FAILED, failedAt: 1, failure: '{"kind":"unhealthy"}' }, target: 'waker' });
+  const describe = s.ec2.describeInstances.bind(s.ec2);
+  // The release's first read of its instance is the description's, before the stop: refused once.
+  let reads = 0;
+  s.ec2.describeInstances = async (input) => {
+    if ((reads += 1) === 1) throw new Error('UnauthorizedOperation: not authorized to perform ec2:DescribeInstances');
+    return describe(input);
+  };
+  assert.equal((await s.handler({ action: 'release', workloadId: 'demo' })).state, STATES.ASLEEP);
+  assert.deepEqual(s.changes[0].stopped, s.cfg.instanceIds.map((id) => ({ kind: 'unknown', backend: `instance:${id}`, reason: 'UnauthorizedOperation: not authorized to perform ec2:DescribeInstances' })));
+  assert.equal(s.ec2.state.stopped, s.cfg.instanceIds.length);
 });

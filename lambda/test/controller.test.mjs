@@ -2080,6 +2080,20 @@ test('release: a failed workload is stopped as a nap would be, hibernating what 
   assert.equal(fresh.store.state.run.freshBoot, true, 'the next nap stops too');
 });
 
+test('release: its ASLEEP event names the instances it hibernated, as a nap\'s does, and none when it stopped them (hibernation)', async () => {
+  const s = setup({ run: { state: STATES.FAILED, failedAt: 1, failure: '{"kind":"unhealthy"}' }, instance: 'running', target: 'waker', healthy: 0 });
+  const [id] = s.cfg.instanceIds;
+  s.ec2.state.configured[id] = true;
+  const specs = transitionsOf(s);
+  assert.equal((await s.handler({ action: 'release', workloadId: 'demo' })).state, STATES.ASLEEP);
+  assert.deepEqual(specs.find((x) => x.set?.state === STATES.ASLEEP).event, { stopped: [{ kind: 'ec2', type: 't3.medium', count: 1, os: 'Linux' }], hibernated: [id] });
+
+  const plain = setup({ run: { state: STATES.FAILED, failedAt: 1 }, instance: 'running', target: 'waker', healthy: 0 });
+  const stops = transitionsOf(plain);
+  assert.equal((await plain.handler({ action: 'release', workloadId: 'demo' })).state, STATES.ASLEEP);
+  assert.deepEqual(stops.find((x) => x.set?.state === STATES.ASLEEP).event, { stopped: [{ kind: 'ec2', type: 't3.medium', count: 1, os: 'Linux' }] });
+});
+
 test('settings of the router: true is recorded with who and when, null removes the record (hibernation)', async () => {
   const s = setup({ run: { state: STATES.AWAKE } });
   const at = s.clock.now();

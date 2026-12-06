@@ -691,6 +691,19 @@ test('final review (plan 5), I1, M1, M10: a nap request wins over a due retry; i
   assert.deepEqual(s.elb.calls, []);
 });
 
+test('a failed standalone workload\'s release names what it stopped in its ASLEEP event, the check\'s and a person\'s, as its nap does', async () => {
+  const failed = (s) => ({ state: STATES.FAILED, failedAt: s.clock.now() - 121 * MINUTE, consecutiveFailures: 1, failure: JSON.stringify({ kind: 'unknown', step: 'nap', message: 'x' }) });
+  const s = setup();
+  s.store.state.run = failed(s);
+  assert.deepEqual(await s.handler({ action: 'release', workloadId: ID }), { state: STATES.ASLEEP });
+  assert.deepEqual([s.causes(), s.changes[0].stopped], [[[STATES.ASLEEP, 'failed-released']], [{ kind: 'ec2', type: 't3.medium', count: 1, os: 'Linux' }]]);
+  const asked = setup();
+  asked.store.state.run = failed(asked);
+  await asked.handler({ action: 'request-nap', workloadId: ID, by: 'ana' });
+  await asked.deliver(asked.queued[0]);
+  assert.deepEqual([asked.causes(), asked.changes[0].stopped], [[[STATES.ASLEEP, 'manager']], [{ kind: 'ec2', type: 't3.medium', count: 1, os: 'Linux' }]]);
+});
+
 test('final review (plan 5), M9: only a person\'s nap releases a failed workload; a nap no one asked is skipped', async () => {
   const s = setup({ state: 'stopped', run: { state: STATES.FAILED, failedAt: Date.UTC(2026, 10, 23, 9, 59), consecutiveFailures: 1, failure: wakeFailure() } });
   assert.deepEqual(await s.handler({ action: 'nap', workloadId: ID }), { state: 'SKIPPED', reason: 'not awake (FAILED)' });

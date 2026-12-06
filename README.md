@@ -165,7 +165,11 @@ are described too: on Fargate as a Fargate item per size (the size in the pod's 
 its requests plus 256 MB for the Kubernetes components, rounded up to a Fargate size), on EC2 nodes as a `k8s-pods` item
 (replicas, each pod's CPU and memory requests, its node's instance type, operating system, allocatable and capacity type,
 and whether a node autoscaler removes the nodes they free: Karpenter's labels, or the configuration's `autoscaler`). Pods
-without requests are said as unknown.
+without requests are said as unknown. The release of a failed workload, which stops its backends as a nap does, describes
+them the same way before stopping them: its event (cause `failed-released`, or `manager` for a person's nap of a failed
+standalone workload) carries `stopped` and the instances it hibernated, as a nap's and as Google Cloud's release (Not
+released yet: router 0.46.0). The other ways to asleep carry none: a workload found stopped by the check
+(`external-stop`, `recovered`).
 
 **Kubernetes on EKS (router 0.29.0):** a workload whose application target group serves the pods of one Deployment or
 StatefulSet of an EKS cluster, behind an ALB of the AWS Load Balancer Controller (from an Ingress or a

@@ -81,3 +81,12 @@ test('the README says a schedule the router cannot read is answered as stored wi
   assert.match(read('gcp/src/onboarding.mjs'), /scheduleView\(\{ now, log, dues: maintenanceDueOf \}, id, schedule, \{/);
   assert.match(read('gcp/src/actions.mjs'), /onboarding\.workloadSchedule\(id, \{ run: runRead \}\)/);
 });
+
+// The review's R9 (vision docs/backlog.md, "AWS: what a failed release stopped"): the causes are controller-core.mjs's.
+test('the README says a failed workload\'s release names what it stopped and hibernated, and which ways to asleep name nothing', () => {
+  const readme = flat(read('README.md'));
+  assert.match(readme, /The release of a failed workload, which stops its backends as a nap does, describes them the same way before stopping them: its event \(cause failed-released, or manager for a person's nap of a failed standalone workload\) carries stopped and the instances it hibernated, as a nap's and as Google Cloud's release/);
+  assert.match(readme, /The other ways to asleep carry none: a workload found stopped by the check \(external-stop, recovered\)\./);
+  const controller = read('lambda/src/lib/controller-core.mjs');
+  for (const cause of ['failed-released', 'external-stop', 'recovered']) assert.ok(controller.includes(`'${cause}'`), cause);
+});

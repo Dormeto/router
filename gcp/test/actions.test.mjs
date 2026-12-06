@@ -4,8 +4,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { STATES } from '../../lambda/src/lib/state.mjs';
-import { napEstimate } from '../../lambda/src/lib/status.mjs';
+import { CHECK_PERIOD_MS, napEstimate } from '../../lambda/src/lib/status.mjs';
 import { createActions } from '../src/actions.mjs';
+import { CHECK_SCHEDULE } from '../src/controller-core.mjs';
 import { createControllerApi } from '../src/controller.mjs';
 import { createFirestoreStore } from '../src/firestore.mjs';
 import { organizationOf } from '../src/organization.mjs';
@@ -183,8 +184,8 @@ test('status: AWS\'s status keys, the Google Cloud resources instead of the targ
 });
 
 // The review's R19 (vision docs/backlog.md, "Google Cloud: a workload's nap estimate and last request"): from what the idle check kept
-// on the run (`lastRequestAt`, controller-core.mjs), with no read of the status's own. The check reads the idle window and the
-// metric's 210 s before it, so the estimate is AWS's (lambda/src/lib/status.mjs's napEstimate) that much later.
+// on the run (`requestsReadAt`, `lastRequestAt`, controller-core.mjs), with no read of the status's own. The check reads the idle
+// window and the metric's 210 s before it, so the estimate is AWS's (lambda/src/lib/status.mjs's napEstimate) that much later.
 test('status: the last request the idle check counted, and the nap estimate in AWS\'s shape: the later of it and the wake, the idle window and the metric\'s 210 s after', async () => {
   const { call, act, store, clock } = world();
   await call('POST', '/v1/workloads', INPUT);
@@ -192,8 +193,8 @@ test('status: the last request the idle check counted, and the nap estimate in A
   const now = clock.now();
   const status = async () => (await act({ action: 'status', workloadId: 'demo' })).body;
   const estimate = (from, inSeconds) => ({ eligibleAt: iso(from + 15 * MINUTE + 210_000), latestAt: iso(from + 15 * MINUTE + 210_000 + 5 * MINUTE), inSeconds });
-  // Awake for an hour and no request counted: due at the next check.
-  Object.assign(run, { state: STATES.AWAKE, awakeSince: now - 60 * MINUTE });
+  // Awake for an hour, read a minute ago and no request counted: due at the next check.
+  Object.assign(run, { state: STATES.AWAKE, awakeSince: now - 60 * MINUTE, requestsReadAt: now - MINUTE });
   const idle = await status();
   assert.equal(idle.settings.idleMinutes, 15);
   assert.deepEqual([idle.lastRequestAt, idle.nap], [null, estimate(now - 60 * MINUTE, 0)]);
@@ -205,10 +206,64 @@ test('status: the last request the idle check counted, and the nap estimate in A
   const aws = napEstimate({ cfg: { idleMinutes: 15 }, run: { state: STATES.AWAKE, awakeSince: now - 60 * MINUTE }, lastRequest: now - 4 * MINUTE, now, lagMs: 210_000 });
   assert.deepEqual(Object.keys(busy.nap), Object.keys(aws));
   assert.deepEqual(busy.nap, { eligibleAt: iso(aws.eligibleAt), latestAt: iso(aws.latestAt), inSeconds: aws.inSeconds });
-  // Woken since that request: its wake counts.
-  run.awakeSince = now - MINUTE;
-  const woken = await status();
-  assert.deepEqual([woken.lastRequestAt, woken.nap], [iso(now - 4 * MINUTE), estimate(now - MINUTE, 17 * 60 + 30)]);
+});
+
+// The status says of the requests only what a check read (the review of R19): a check does not read them while the workload is
+// paused, kept awake by a schedule or its levels unreadable, nor from a wake to the idle window and the 210 s after it. A read is
+// current since the last wake and for two periods of the check.
+test('status: no last request and no nap said due from requests the check did not read: never read, a read two checks old; from a wake to the first read, the wake\'s estimate while it is ahead', async () => {
+  const { call, act, store, clock } = world();
+  await call('POST', '/v1/workloads', INPUT);
+  const run = store.runs.get('demo');
+  const now = clock.now();
+  const said = async (changes) => {
+    Object.assign(run, changes);
+    const { lastRequestAt, nap } = (await act({ action: 'status', workloadId: 'demo' })).body;
+    return [lastRequestAt, nap && nap.inSeconds];
+  };
+  const window = 15 * MINUTE + 210_000;
+  assert.equal(CHECK_SCHEDULE, `*/${CHECK_PERIOD_MS / MINUTE} * * * *`);
+  // Awake for six hours and never read (a schedule keeps it awake): nothing known, where "due at the next check" would be false.
+  assert.deepEqual(await said({ state: STATES.AWAKE, awakeSince: now - 360 * MINUTE }), [null, null]);
+  // Read two periods ago: still said. A millisecond more: not, whether the estimate would be ahead or due.
+  assert.deepEqual(await said({ requestsReadAt: now - 2 * CHECK_PERIOD_MS, lastRequestAt: now - 11 * MINUTE }), [iso(now - 11 * MINUTE), 7 * 60 + 30]);
+  assert.deepEqual(await said({ requestsReadAt: now - 2 * CHECK_PERIOD_MS - 1 }), [null, null]);
+  assert.deepEqual(await said({ lastRequestAt: now - 30 * MINUTE }), [null, null]);
+  // Woken since its last read, 10 minutes ago: the check has not read since (its window starts before the wake). No last request, and
+  // the wake's estimate, the earliest the nap can be.
+  assert.deepEqual(await said({ awakeSince: now - 10 * MINUTE, requestsReadAt: now - 12 * MINUTE, lastRequestAt: now - 13 * MINUTE }), [null, 8 * 60 + 30]);
+  Object.assign(run, { requestsReadAt: now - 30 * MINUTE, lastRequestAt: now - 31 * MINUTE });
+  assert.deepEqual(await said({ awakeSince: now - window + 1000 }), [null, 1]);
+  // Once that estimate is no longer ahead, the next check reads: nothing is said until it has. Then what it read: no request, due.
+  assert.deepEqual(await said({ awakeSince: now - window }), [null, null]);
+  assert.deepEqual(await said({ awakeSince: now - window - 4 * MINUTE }), [null, null]);
+  assert.deepEqual(await said({ requestsReadAt: now - 1000 }), [null, 0]);
+  assert.deepEqual(await said({ lastRequestAt: now - 2 * MINUTE }), [iso(now - 2 * MINUTE), 16 * 60 + 30]);
+});
+
+// The review's case, through the check itself: busy for an hour inside a schedule's awake window, where the check reads no request.
+test('status: a busy workload a schedule keeps awake says no nap due and no last request, since the check does not read; once it reads, both', async () => {
+  const { call, act, core, w, store, clock } = world();
+  await call('POST', '/v1/workloads', INPUT);
+  w.requests = ({ to }) => ({ count: 5, lastAt: to - MINUTE });
+  const status = async () => pick((await act({ action: 'status', workloadId: 'demo' })).body, ['lastRequestAt', 'nap']);
+  const kept = await act({ action: 'schedule', workloadId: 'demo', schedule: { timeZone: 'UTC', windows: [{ kind: 'awake', days: ['tue'], start: '08:00', end: '23:55' }] }, by: 'ann' });
+  assert.equal(kept.body.schedule.windows[0].kind, 'awake');
+  for (let checks = 0; checks < 12; checks += 1) {
+    clock.advance(5 * MINUTE);
+    await core.check();
+  }
+  assert.equal('requestsReadAt' in store.runs.get('demo'), false);
+  assert.deepEqual(await status(), { lastRequestAt: null, nap: null });
+  assert.equal((await act({ action: 'clear-schedule', workloadId: 'demo', by: 'ann' })).status, 200);
+  clock.advance(5 * MINUTE);
+  await core.check();
+  const now = clock.now();
+  assert.equal(store.runs.get('demo').requestsReadAt, now);
+  assert.deepEqual(await status(), { lastRequestAt: iso(now - MINUTE), nap: { eligibleAt: iso(now + 14 * MINUTE + 210_000), latestAt: iso(now + 19 * MINUTE + 210_000), inSeconds: 14 * 60 + 210 } });
+  // The check stops (two periods without one): what it read is no longer said.
+  clock.advance(10 * MINUTE + 1);
+  assert.deepEqual(await status(), { lastRequestAt: null, nap: null });
 });
 
 test('status: a last request before the window the idle check reads is none, as AWS\'s; no estimate while paused or not awake', async () => {
@@ -219,13 +274,13 @@ test('status: a last request before the window the idle check reads is none, as 
   const status = async () => (await act({ action: 'status', workloadId: 'demo' })).body;
   const window = 15 * MINUTE + 210_000;
   // The last second of the window, then the first before it.
-  Object.assign(run, { state: STATES.AWAKE, awakeSince: now - 60 * MINUTE, lastRequestAt: now - window + 1000 });
+  Object.assign(run, { state: STATES.AWAKE, awakeSince: now - 60 * MINUTE, requestsReadAt: now - MINUTE, lastRequestAt: now - window + 1000 });
   const inside = await status();
   assert.deepEqual([inside.lastRequestAt, inside.nap.inSeconds], [iso(now - window + 1000), 1]);
   run.lastRequestAt = now - window;
   const before = await status();
   assert.deepEqual([before.lastRequestAt, before.nap.inSeconds, before.nap.eligibleAt], [null, 0, iso(now - 60 * MINUTE + window)]);
-  // Asleep, napping, waking or failed: no estimate, and the last request while it is in the window.
+  // Asleep, napping, waking or failed: no estimate, and the last request while its read is current and it is in the window.
   run.lastRequestAt = now - 4 * MINUTE;
   for (const state of [STATES.ASLEEP, STATES.NAPPING, STATES.WAKING, STATES.FAILED]) {
     run.state = state;
@@ -236,6 +291,10 @@ test('status: a last request before the window the idle check reads is none, as 
   run.state = STATES.AWAKE;
   await act({ action: 'pause', workloadId: 'demo', reason: 'deploy', by: 'ops' });
   assert.deepEqual(pick(await status(), ['lastRequestAt', 'nap']), { lastRequestAt: iso(now - 4 * MINUTE), nap: null });
+  // A pause that lasts: the check no longer reads, and the last request it counted is no longer said.
+  run.requestsReadAt = now - 11 * MINUTE;
+  assert.deepEqual(pick(await status(), ['lastRequestAt', 'nap']), { lastRequestAt: null, nap: null });
+  run.requestsReadAt = now - MINUTE;
   await act({ action: 'resume', workloadId: 'demo', by: 'ops' });
   assert.equal((await status()).nap.inSeconds, 14 * 60 + 30);
   await act({ action: 'pause', reason: 'maintenance', by: 'adm' });
@@ -247,7 +306,7 @@ test('status: the estimate counts the workload\'s resolved idle window, the rout
   await call('POST', '/v1/workloads', INPUT);
   await act({ action: 'settings', settings: { defaults: { idleMinutes: 30 } }, by: 'ana' });
   const now = clock.now();
-  Object.assign(store.runs.get('demo'), { state: STATES.AWAKE, awakeSince: now - 60 * MINUTE, lastRequestAt: now - 20 * MINUTE });
+  Object.assign(store.runs.get('demo'), { state: STATES.AWAKE, awakeSince: now - 60 * MINUTE, requestsReadAt: now - MINUTE, lastRequestAt: now - 20 * MINUTE });
   const { body } = await act({ action: 'status', workloadId: 'demo' });
   assert.deepEqual([body.settings.idleMinutes, body.settingsFrom.idleMinutes], [30, 'router']);
   assert.deepEqual([body.lastRequestAt, body.nap.eligibleAt, body.nap.inSeconds], [iso(now - 20 * MINUTE), iso(now + 10 * MINUTE + 210_000), 10 * 60 + 210]);

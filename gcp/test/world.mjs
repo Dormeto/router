@@ -80,19 +80,15 @@ export const heartbeatStore = (runOf, now) => ({
   },
 });
 
-// What the idle check read, and the last request it counted, on the run (firestore.mjs): written when it changes, or is later, on an
-// existing run only.
+// The idle check's read on the run (firestore.mjs's setRequestsRead): when it read the requests, what it read when that changes and
+// the last request it counted when it is later; on an existing run only.
 export const idleReadsStore = (runOf) => ({
-  setIdleReads: async (id, reads) => {
+  setRequestsRead: async (id, { at, reads, lastRequestAt }) => {
     const run = runOf(id);
-    if (!run || run.idleReads === reads) return false;
-    run.idleReads = reads;
-    return true;
-  },
-  setLastRequest: async (id, at) => {
-    const run = runOf(id);
-    if (!run || (run.lastRequestAt ?? 0) >= at) return false;
-    run.lastRequestAt = at;
+    if (!run) return false;
+    run.requestsReadAt = at;
+    if (reads) run.idleReads = reads;
+    if ((lastRequestAt ?? 0) > (run.lastRequestAt ?? 0)) run.lastRequestAt = lastRequestAt;
     return true;
   },
 });
@@ -709,8 +705,10 @@ export function setup(change = () => {}, { clock = fakeClock() } = {}) {
   // The favicon's network (the nap's read): none unless a test sets `w.fetch`, so that no test reaches one. `w.customPages`: the
   // install's switch (DMT_CUSTOM_PAGES).
   const fetch = (...args) => (w.fetch ?? (async () => { throw new Error('no network in tests'); }))(...args);
+  // The request count of the idle check: none, unless a test sets `w.requests` ((query) → { count, lastAt }).
+  const monitoring = { requests: async (query) => w.requests?.(query) ?? { count: 0, lastAt: null } };
   const core = createController({
-    store, compute, cloudsql, gke, urlmaps, regionalUrlmaps, monitoring: { requests: async () => ({ count: 0, lastAt: null }) }, tasks, config, now: clock.now, sleep: clock.sleep, every, newId: () => 'wake-1', log,
+    store, compute, cloudsql, gke, urlmaps, regionalUrlmaps, monitoring, tasks, config, now: clock.now, sleep: clock.sleep, every, newId: () => 'wake-1', log,
     // A standalone workload's signals: Monitoring has no route in this fake, so each one that applies is unread.
     idleSignals: createIdleSignals({ google, project: 'p', log }),
     fetch, customPages: w.customPages === true,

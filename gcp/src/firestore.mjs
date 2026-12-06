@@ -621,15 +621,16 @@ export function createFirestoreStore({ google, project, database, region = datab
       return (await modifyRun(workloadId, () => ({ set: { hibernated: JSON.stringify({ ids, at }) } }))) !== null;
     },
 
-    // What the idle check read (controller-core.mjs), written apart from the transitions when it changes. On an existing run only.
-    async setIdleReads(workloadId, reads) {
-      return (await modifyRun(workloadId, (run) => (run.idleReads === reads ? null : { set: { idleReads: reads } }))) !== null;
-    },
-
-    // The last request the idle check counted (controller-core.mjs, ms), written apart from the transitions when it is later than the
-    // one kept. On an existing run only.
-    async setLastRequest(workloadId, at) {
-      return (await modifyRun(workloadId, (run) => ((run.lastRequestAt ?? 0) >= at ? null : { set: { lastRequestAt: at } }))) !== null;
+    // The idle check's read (controller-core.mjs), in one write apart from the transitions: when it read the requests (`at`, ms), what
+    // it read when that changes and the last request it counted (ms) when it is later than the one kept. On an existing run only.
+    async setRequestsRead(workloadId, { at, reads, lastRequestAt }) {
+      return (await modifyRun(workloadId, (run) => ({
+        set: {
+          requestsReadAt: at,
+          ...(reads && run.idleReads !== reads ? { idleReads: reads } : {}),
+          ...((lastRequestAt ?? 0) > (run.lastRequestAt ?? 0) ? { lastRequestAt } : {}),
+        },
+      }))) !== null;
     },
 
     async setPendingWake(workloadId) {

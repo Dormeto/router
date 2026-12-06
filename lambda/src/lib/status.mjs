@@ -13,7 +13,8 @@ import { lastRequestAt } from './metrics.mjs';
 import { METRIC_LAG_MS, PERIOD_MS, createIdleSignals, idleWindow } from './activity.mjs';
 import { STANDALONE_KEYS } from './settings-levels.mjs';
 
-const CHECK_PERIOD_MS = 5 * 60_000;
+// The check's period the estimates count: the default schedule's on AWS, Google Cloud's own (its controller-core.mjs's CHECK_SCHEDULE).
+export const CHECK_PERIOD_MS = 5 * 60_000;
 // The setting each idle signal's threshold is.
 const SIGNAL_SETTINGS = { cpu: 'idleCpuPercent', network: 'idleNetworkBytes', metric: 'idleMetric' };
 

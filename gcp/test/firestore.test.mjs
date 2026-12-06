@@ -260,37 +260,31 @@ test('setBackendKinds and setHibernated: written apart from the transitions, on 
   assert.equal(run.version, 0);
 });
 
-test('setIdleReads: written apart from the transitions, when it changes and on an existing run only', async () => {
+// The idle check's read (controller-core.mjs): when it read the requests, what it read when that changes and the last request it
+// counted when it is later, in one write a check.
+test('setRequestsRead: when the idle check read the requests, what it read and the last request it counted, in one write apart from the transitions, on an existing run only', async () => {
   const { store, calls, docs } = setup();
-  assert.equal(await store.setIdleReads('gone', 'request logs'), false);
+  assert.equal(await store.setRequestsRead('gone', { at: 9000, reads: 'request logs', lastRequestAt: 5000 }), false);
   assert.equal(docs.size, 0);
   await store.initRun('app', 1);
   const before = await store.getRun('app');
-  assert.equal(await store.setIdleReads('app', 'request logs'), true);
-  assert.deepEqual(await store.getRun('app'), { ...before, idleReads: 'request logs' });
-  assert.deepEqual(commits(calls).at(-1).body.writes[0].updateMask, { fieldPaths: ['idleReads'] });
-  const count = commits(calls).length;
-  assert.equal(await store.setIdleReads('app', 'request logs'), false);
-  assert.equal(commits(calls).length, count);
-  assert.equal(await store.setIdleReads('app', 'request count'), true);
-  assert.equal((await store.getRun('app')).idleReads, 'request count');
-});
-
-test('setLastRequest: written apart from the transitions, when it is later than the one kept and on an existing run only', async () => {
-  const { store, calls, docs } = setup();
-  assert.equal(await store.setLastRequest('gone', 5000), false);
-  assert.equal(docs.size, 0);
-  await store.initRun('app', 1);
-  const before = await store.getRun('app');
-  assert.equal(await store.setLastRequest('app', 5000), true);
-  assert.deepEqual(await store.getRun('app'), { ...before, lastRequestAt: 5000 });
-  assert.deepEqual(commits(calls).at(-1).body.writes[0].updateMask, { fieldPaths: ['lastRequestAt'] });
-  const count = commits(calls).length;
-  assert.equal(await store.setLastRequest('app', 5000), false);
-  assert.equal(await store.setLastRequest('app', 4000), false);
-  assert.equal(commits(calls).length, count);
-  assert.equal(await store.setLastRequest('app', 6000), true);
-  assert.equal((await store.getRun('app')).lastRequestAt, 6000);
+  const mask = () => commits(calls).at(-1).body.writes[0].updateMask.fieldPaths;
+  let count = commits(calls).length;
+  assert.equal(await store.setRequestsRead('app', { at: 9000, reads: 'request logs', lastRequestAt: 5000 }), true);
+  assert.deepEqual(await store.getRun('app'), { ...before, requestsReadAt: 9000, idleReads: 'request logs', lastRequestAt: 5000 });
+  assert.deepEqual(mask(), ['requestsReadAt', 'idleReads', 'lastRequestAt']);
+  assert.equal(commits(calls).length, count + 1);
+  // Nothing read (no request counted), the same read, the same request or an earlier one: the read's time alone, the rest kept.
+  count = commits(calls).length;
+  for (const [at, read] of [[10_000, {}], [11_000, { reads: null, lastRequestAt: null }], [12_000, { reads: 'request logs', lastRequestAt: 5000 }], [13_000, { lastRequestAt: 4000 }]]) {
+    assert.equal(await store.setRequestsRead('app', { at, ...read }), true);
+    assert.deepEqual(mask(), ['requestsReadAt']);
+    assert.deepEqual(await store.getRun('app'), { ...before, requestsReadAt: at, idleReads: 'request logs', lastRequestAt: 5000 });
+  }
+  assert.equal(commits(calls).length, count + 4);
+  assert.equal(await store.setRequestsRead('app', { at: 14_000, reads: 'request count', lastRequestAt: 6000 }), true);
+  assert.deepEqual(await store.getRun('app'), { ...before, requestsReadAt: 14_000, idleReads: 'request count', lastRequestAt: 6000 });
+  assert.equal((await store.getRun('app')).version, before.version);
 });
 
 test('listConfigs and listWorkloads: every configuration across pages; no schedule, an empty map', async () => {

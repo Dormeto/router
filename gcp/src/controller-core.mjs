@@ -51,9 +51,10 @@
 // The idle check's activity (vision docs/specs/2026-11-07-google-cloud-fixes-design.md, section 5, amended by M2): on a backend
 // service that logs every request, the requests the waker would not ignore decide alone, read in the router's log view (`logs`,
 // absent without DMT_LOG_VIEW); otherwise, and when they cannot be read or are empty, Monitoring's request count. The run says what
-// the last check that read log entries, or counted any request, read (`idleReads`), and when the last request a check counted came
-// (`lastRequestAt`, ms: its time in the logs, or the end of the count's last point with a request, as AWS reads CloudWatch's), which
-// the status's last request and nap estimate read (requestView).
+// the last check that read log entries, or counted any request, read (`idleReads`), when a check last read the requests
+// (`requestsReadAt`, ms) and when the last request a check counted came (`lastRequestAt`, ms: its time in the logs, or the end of
+// the count's last point with a request, as AWS reads CloudWatch's), in one write a check; the status's last request and nap
+// estimate read the last two (requestView).
 import { randomUUID } from 'node:crypto';
 import { beginWake as beginAskedWake, pendingWake as setPendingWake } from '../../lambda/src/lib/asked-wake.mjs';
 import { retryCapacity } from '../../lambda/src/lib/capacity.mjs';
@@ -76,7 +77,7 @@ import {
 } from '../../lambda/src/lib/standalone-check.mjs';
 import { addWarning } from '../../lambda/src/lib/health.mjs';
 import { idleWindow } from '../../lambda/src/lib/activity.mjs';
-import { napEstimate, signalsView, standaloneNapEstimate } from '../../lambda/src/lib/status.mjs';
+import { CHECK_PERIOD_MS, napEstimate, signalsView, standaloneNapEstimate } from '../../lambda/src/lib/status.mjs';
 import { createCount } from '../../lambda/src/lib/summary.mjs';
 import { withWake } from '../../lambda/src/lib/page-settings.mjs';
 import { createWakeWatch } from '../../lambda/src/lib/wake-watch.mjs';
@@ -140,7 +141,7 @@ const NAPPING_STUCK_MS = 35 * 60_000;
 const NAPPING_SWAP_STUCK_MS = 22 * 60_000;
 const CHECK_BUDGET_MS = 240_000;
 const CHECK_CONCURRENCY = 8;
-// The Cloud Scheduler job's schedule (the CLI's install); the check late after three of its periods.
+// The Cloud Scheduler job's schedule (the CLI's install), every CHECK_PERIOD_MS; the check late after three of its periods.
 export const CHECK_SCHEDULE = '*/5 * * * *';
 // Where a configuration value comes from, as AWS's `terraform`: the CLI's install.
 const CLI = 'cli';
@@ -182,16 +183,28 @@ const typeRefusal = (err) => (err?.code === 403 ? failureError('permission', SET
 
 const iso = (ms) => new Date(ms).toISOString();
 
+// How long a read of the requests stays current for the status: two periods of the check, which reads at each one.
+const READ_CURRENT_MS = 2 * CHECK_PERIOD_MS;
+
 // An HTTP workload's last request and nap estimate as its status shows them, in AWS's shape (lambda/src/lib/status.mjs), from what
-// the idle check kept on the run: no read of their own. `lastRequestAt`: the last request a check counted, while it is in the window
-// the check reads now (the idle window and the metric's delay before it), null otherwise, as AWS's is without a request in its
-// window. `nap`: AWS's estimate, the metric's delay later, since the check reads that much further back (and the logs a minute
-// more, which the estimate leaves out); null unless awake, and while paused. Until the first check that reads after a wake (its
-// idle window and the delay), the wake alone counts: the estimate is then the earliest the nap can be.
+// the idle check kept on the run: no read of their own, and nothing said of requests the check did not read. The check reads them at
+// each period while the workload is awake, except from a wake to its idle window and the metric's delay after it, while it is paused,
+// while a schedule keeps it awake and while its levels are unreadable. Its read is current when it was made since the last wake
+// and at most two periods ago.
+// - `lastRequestAt`: the last request a current read counted, while it is in the window the check reads now (the idle window and
+//   the metric's delay before it); null otherwise: no request in that window, as AWS's, or not read.
+// - `nap`: AWS's estimate from a current read, the metric's delay later, since the check reads that much further back (and the logs
+//   a minute more, which the estimate leaves out). With no read since the wake, the wake's estimate while it is ahead, the earliest
+//   the nap can be; once it is not, null until the check has read. Null too with an older read, when not awake and while paused.
 export function requestView({ run, idleMinutes, paused = false, now }) {
+  if (!run) return { lastRequestAt: null, nap: null };
+  const read = run.requestsReadAt ?? null;
+  const sinceWake = read !== null && read >= (run.awakeSince ?? 0);
+  const current = sinceWake && now - read <= READ_CURRENT_MS;
   const from = now - idleMinutes * 60_000 - METRIC_DELAY_MS;
-  const lastRequest = (run?.lastRequestAt ?? 0) > from ? run.lastRequestAt : null;
-  const nap = paused || !run ? null : napEstimate({ cfg: { idleMinutes }, run, lastRequest, now, lagMs: METRIC_DELAY_MS });
+  const lastRequest = current && (run.lastRequestAt ?? 0) > from ? run.lastRequestAt : null;
+  const estimate = paused ? null : napEstimate({ cfg: { idleMinutes }, run, lastRequest, now, lagMs: METRIC_DELAY_MS });
+  const nap = estimate && (current || (!sinceWake && estimate.eligibleAt > now)) ? estimate : null;
   return {
     lastRequestAt: lastRequest === null ? null : iso(lastRequest),
     nap: nap && { eligibleAt: iso(nap.eligibleAt), latestAt: iso(nap.latestAt), inSeconds: nap.inSeconds },
@@ -497,24 +510,19 @@ export function createController({
     return { activity: count, reads: count < 1 ? null : READS.count, lastAt };
   }
 
-  // What the idle check read, on the run when it changes: a write that fails is said, and the check goes on.
-  async function recordReads(workloadId, run, reads) {
-    if (!reads || run.idleReads === reads) return;
+  // The idle check's read on the run, one write a check that read the requests: when (`requestsReadAt`, which says the status's last
+  // request and estimate are current, requestView), what it read when that changes, and the last request it counted when it is later
+  // than the one kept. A check that does not reach the read writes none: the run's read ages. A write that fails is said, and the
+  // check goes on.
+  async function recordRead(workloadId, run, { at, reads, lastAt }) {
     try {
-      await store.setIdleReads(workloadId, reads);
+      await store.setRequestsRead(workloadId, {
+        at,
+        ...(reads && run.idleReads !== reads ? { reads } : {}),
+        ...((lastAt ?? 0) > (run.lastRequestAt ?? 0) ? { lastRequestAt: lastAt } : {}),
+      });
     } catch (err) {
       log.warn('IdleReadsNotRecorded', { workloadId, error: err.message });
-    }
-  }
-
-  // The last request the idle check counted, on the run when it is later than the one kept, for the status (requestView): a write
-  // that fails is said, and the check goes on.
-  async function recordLastRequest(workloadId, run, lastAt) {
-    if (lastAt === null || lastAt <= (run.lastRequestAt ?? 0)) return;
-    try {
-      await store.setLastRequest(workloadId, lastAt);
-    } catch (err) {
-      log.warn('LastRequestNotRecorded', { workloadId, error: err.message });
     }
   }
 
@@ -1794,8 +1802,7 @@ export function createController({
     const from = t - idleMs - METRIC_DELAY_MS;
     if ((run.awakeSince ?? 0) > from) return { state: run.state };
     const { activity, reads, lastAt } = await activityBetween(cfg, from, t);
-    await recordReads(workloadId, run, reads);
-    await recordLastRequest(workloadId, run, lastAt);
+    await recordRead(workloadId, run, { at: t, reads, lastAt });
     if (activity > 0) return { state: run.state };
     // Its place among the naps in flight, taken before its task is asked: two workloads checked at once cannot both take the last
     // one. Given back when the task is refused.

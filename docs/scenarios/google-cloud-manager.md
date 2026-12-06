@@ -59,15 +59,23 @@ service: the manager calls it with an ID token of its command service account, w
   row names its backend service where AWS's names its target group.
 - **`status`: the last request and the nap estimate.** Not released yet: router 0.46.0. An HTTP workload's
   `lastRequestAt` and `nap` are AWS's (`nap`: `{ "eligibleAt", "latestAt", "inSeconds" }`), filled from what the idle
-  check kept on the run, with no read of the status's own; before, both were null. `lastRequestAt` is when the last
-  request a check counted came (in the request logs, the time of the last one the waker would not ignore; else the end
-  of the count's last one-minute point with a request), while it is in the window the check reads (the idle window and
-  the metric's 210 s before it), and null otherwise, as AWS's is without a request in its idle window. `nap.eligibleAt`
-  is the later of the wake and that request, plus the workload's idle window and the 210 s (up to a minute early when
-  the check reads the logs, which it reads a minute further back); `latestAt` is one check (5 minutes) later; `nap` is
-  null unless the workload is awake, and while a pause holds it. The check reads no request before a workload has been
-  awake for its idle window and the 210 s: until its first read after a wake, `lastRequestAt` is null and the estimate
-  counts from the wake alone, so it is the earliest the nap can be. After that, both are as old as the last check.
+  check kept on the run, with no read of the status's own; before, both were null. The status says of the requests
+  only what a check read. The check reads them every 5 minutes while the workload is awake and keeps on the run when
+  it did; it reads none from a wake until the workload has been awake for its idle window and the metric's 210 s,
+  while a pause holds the workload, while a schedule keeps it awake, or while the router's settings cannot be read. A
+  read is current when it was made since the last wake and at most two checks (10 minutes) ago.
+  - `lastRequestAt` is when the last request a current read counted came (in the request logs, the time of the last
+    one the waker would not ignore; else the end of the count's last one-minute point with a request), while it is in
+    the window the check reads (the idle window and the 210 s before it). It is null otherwise, which means one of two
+    things on Google Cloud: no request in that window, as AWS's null, or requests the check has not read.
+  - With a current read, `nap.eligibleAt` is the later of the wake and that request, plus the workload's idle window
+    and the 210 s (up to a minute early when the check reads the logs, which it reads a minute further back), and
+    `latestAt` is one check (5 minutes) later: both are as old as that read, 10 minutes at most.
+  - From a wake to the first read after it, the estimate counts from the wake alone, the earliest the nap can be, and
+    is answered while that time is ahead; once it has passed, `nap` is null until the check has read.
+  - `nap` is null too when the last read is older than two checks (the check is not reading), when the workload is
+    not awake, and while a pause holds it: no nap is said due, and no last request said, from requests the check did
+    not read.
 - **The Google Cloud one:** `manager-settings` (below). The journal is no action's answer: the router reports it (below), and `{ "action": "events" }` is refused as any action the router does not serve (`unsupported` with `refusals`, else a 400 `unknown-action`).
 - **`router`** answers AWS's keys and `report`, where the router's reports stand (below); `GET /v1/health` answers it too,
   beside the version, for `dormeto gcp routers show`.

@@ -24,7 +24,6 @@ import { STATS_DAYS, after } from '../../lambda/src/lib/summary.mjs';
 import { CHECK_SCHEDULE, PauseRefused } from './controller-core.mjs';
 import { isPods } from './gke.mjs';
 import { maintenanceDueOf, Refusal, standaloneRefusal } from './onboarding.mjs';
-import { organizationOf } from './organization.mjs';
 import { CUSTOM_PAGES_REFUSED } from './pages.mjs';
 import { readReport } from './report.mjs';
 import { isResourceOf } from './resources.mjs';
@@ -132,24 +131,13 @@ const STANDALONE_STATUS = ['workloadId', 'name', 'kind', 'resource', 'router', '
 export function createActions({ controller, onboarding, store, router, lists = [], reporter = null, upgrades = null, now = Date.now, log }) {
   // The actions both routers share (lambda/src/lib/manager-actions.mjs), on this router's ports (onboarding.mjs's).
   const manager = onboarding?.manager;
-  // The organization's level (router/manager): what the levels read, and the manager's as AWS's hibernation shows it, null while the
-  // manager has pushed none. One that cannot be read counts as unset and is said, as the REST routes count it.
-  async function organization() {
-    try {
-      const stored = await store.getManagerSettings();
-      const { level, readAt, error } = organizationOf(stored ?? null);
-      return { level, manager: stored ? { hibernate: level?.hibernate ?? null, readAt: readAt ? iso(readAt) : null, error } : null };
-    } catch (err) {
-      log.warn('SettingsLevelUnreadable', { level: 'organization', error: err.message });
-      return { level: null, manager: { hibernate: null, readAt: null, error: err.message } };
-    }
-  }
-
-  // The levels above the workloads, for their rows: the router's (one that cannot be read fails the answer, as the REST list's), the
-  // organization's.
+  // The levels above the workloads, for their rows: the controller's reader (controller-core.mjs's `levels`), which the check, the
+  // onboarding and the REST routes read with. `manager`: the organization's as AWS's hibernation shows it, null while the manager has
+  // pushed none; a read that failed is said there, on the last level read.
   async function levels() {
-    const [routerLevel, above] = await Promise.all([store.getRouterSettings(), organization()]);
-    return { router: routerLevel ?? null, organization: above.level, manager: above.manager };
+    const { router: routerLevel, organization, managerState } = await controller.levels();
+    const { pushed, readAt, error } = managerState;
+    return { router: routerLevel, organization, manager: pushed || error ? { hibernate: organization?.hibernate ?? null, readAt: readAt ? iso(readAt) : null, error } : null };
   }
 
   const rowFor = (cfg, { run, stats, pauses, scheduled, above }) => rowOf({
@@ -340,7 +328,7 @@ export function createActions({ controller, onboarding, store, router, lists = [
     const { by: _, ...sent } = settings;
     if (!workloadId) return manager.setRouterSettings({ settings: sent, by });
     const answer = await manager.setWorkloadSettings({ workloadId, settings: sent, by });
-    return answer.problems ? answer : { ...answer, hibernation: hibernationOf(answer.hibernation, (await organization()).manager) };
+    return answer.problems ? answer : { ...answer, hibernation: hibernationOf(answer.hibernation, (await levels()).manager) };
   }
 
   // AWS's waiting-page action, its checks first. A custom page the install's switch keeps off is a conflict (§5.5: the manager

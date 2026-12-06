@@ -953,3 +953,57 @@ test('upgrade: the action asks the router\'s upgrade of itself, op get reads the
   const bare = await createControllerApi({ core: null, onboarding: null, config: {}, actions: none })(request('POST', '/v1/tasks', JSON.stringify({ action: 'upgrade' })));
   assert.equal(bare.statusCode, 400);
 });
+
+// The settings levels above the workloads have one reader, the controller's (controller-core.mjs's `levels`), for the check, the actions,
+// the onboarding and the REST routes, and one rule for a read that fails: it is said, and keeps the last record this controller
+// instance read; a level never read fails the answer, an unreadable level being no unset one.
+const firestoreDown = async () => { throw new Error('Google: 503 firestore'); };
+const unreadLevels = (w) => w.logs.filter((l) => l.event === 'SettingsLevelUnreadable').map(({ level, error }) => ({ level, error }));
+
+for (const [level, read] of [['router', 'getRouterSettings'], ['organization', 'getManagerSettings']]) {
+  test(`the ${level} level never read that cannot be read fails the list, the REST list and an onboarding, which writes nothing`, async () => {
+    const { act, call, store, w } = world();
+    store[read] = firestoreDown;
+    // Thrown to the server, which answers a 500 (server.mjs).
+    const unreadable = { message: `the settings levels cannot be read: ${level}: Google: 503 firestore` };
+    await assert.rejects(act({ action: 'list' }), unreadable);
+    await assert.rejects(call('GET', '/v1/workloads'), unreadable);
+    await assert.rejects(call('POST', '/v1/workloads', INPUT), unreadable);
+    assert.equal(store.configs.size, 0);
+    assert.deepEqual(unreadLevels(w), Array(3).fill({ level, error: 'Google: 503 firestore' }));
+    assert.deepEqual(w.changes, []);
+  });
+
+  test(`the ${level} level that cannot be read keeps the last record read: the list, the status, the REST show and a settings write answer with it, the failure said`, async () => {
+    const { act, call, store, w } = world();
+    store.router.settings = { defaults: { idleMinutes: 5 }, by: 'ops', at: 1 };
+    store.manager = { settings: { workloads: { hibernate: false, defaults: { failedRetrySeconds: 90 } } }, etag: 'e', at: 1000 };
+    await call('POST', '/v1/workloads', INPUT);
+    const before = { list: (await act({ action: 'list' })).body, status: (await act({ action: 'status', workloadId: 'demo' })).body, show: (await call('GET', '/v1/workloads/demo')).body };
+    assert.deepEqual([before.show.settingsFrom.idleMinutes, before.show.settingsFrom.failedRetrySeconds], ['router', 'organization']);
+    store[read] = firestoreDown;
+    const list = await act({ action: 'list' });
+    const status = await act({ action: 'status', workloadId: 'demo' });
+    const show = await call('GET', '/v1/workloads/demo');
+    assert.deepEqual([list.status, status.status, show.status], [200, 200, 200]);
+    assert.deepEqual(list.body.workloads, before.list.workloads);
+    assert.deepEqual(show.body, before.show);
+    // The status says an organization's level it could not read now, on the last one read.
+    const manager = level === 'organization' ? { ...before.status.hibernation.manager, error: 'Google: 503 firestore' } : before.status.hibernation.manager;
+    assert.deepEqual(status.body, { ...before.status, hibernation: { ...before.status.hibernation, manager } });
+    const set = await act({ action: 'settings', workloadId: 'demo', settings: { idleMinutes: 30 }, by: 'ann' });
+    assert.equal(set.status, 200);
+    assert.deepEqual([set.body.resolved.settings.idleMinutes, set.body.resolved.settingsFrom.idleMinutes, set.body.resolved.settings.failedRetrySeconds, set.body.resolved.settingsFrom.failedRetrySeconds], [30, 'workload', 90, 'organization']);
+    assert.deepEqual(set.body.hibernation.manager, manager);
+    assert.ok(unreadLevels(w).length >= 4 && unreadLevels(w).every((l) => l.level === level), JSON.stringify(unreadLevels(w)));
+  });
+}
+
+test('an organization that pushed nothing and cannot be read now: the status answers with none and says the failure', async () => {
+  const { act, call, store } = world();
+  await call('POST', '/v1/workloads', INPUT);
+  store.getManagerSettings = firestoreDown;
+  const { status, body } = await act({ action: 'status', workloadId: 'demo' });
+  assert.equal(status, 200);
+  assert.deepEqual(body.hibernation.manager, { hibernate: null, readAt: null, error: 'Google: 503 firestore' });
+});

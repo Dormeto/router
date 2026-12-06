@@ -1078,21 +1078,10 @@ export function createOnboarding({ store, compute, cloudsql, gke, urlmaps, regio
     return cfg;
   }
 
-  // The router level (`router/settings`), null when unset. A read that fails fails the request, as any other read of it.
-  const routerLevel = async () => (await store.getRouterSettings()) ?? null;
-  // The organization's level (`router/manager`, the manager's settings.json) as the shared levels read it: what AWS's manager settings
-  // answer. One that cannot be read counts as unset and is said, as the join levels count it: a status or a settings answer is not
-  // failed for it.
-  const organizationLevel = async () => {
-    try {
-      return organizationOf((await store.getManagerSettings?.()) ?? null).level;
-    } catch (err) {
-      log.warn('SettingsLevelUnreadable', { level: 'organization', error: err.message });
-      return null;
-    }
-  };
+  // The levels above a workload's, the router's and the organization's: the controller's reader (controller-core.mjs's `levels`), the
+  // one the check and the actions read with. A read that fails keeps the last record this instance read; never read, the request fails.
   const levelsOf = async () => {
-    const [router, organization] = await Promise.all([routerLevel(), organizationLevel()]);
+    const { router, organization } = await core.levels();
     return { router, organization };
   };
 
@@ -1298,7 +1287,8 @@ export function createOnboarding({ store, compute, cloudsql, gke, urlmaps, regio
   // written back.
   const setSettings = async (id, { by, ...settings }) => answered(await manager.setWorkloadSettings({ workloadId: id, settings, by }));
 
-  const routerSettings = async () => ({ level: 'router', settings: routerSettingsView(await routerLevel()) });
+  // The router level's own record, as its write reads it (never the reader's last one): a read that fails fails the request.
+  const routerSettings = async () => ({ level: 'router', settings: routerSettingsView((await store.getRouterSettings()) ?? null) });
 
   // AWS's settings action without a workload (manager-actions.mjs's): `hibernate`, `joinMinutes` and the `defaults` of the router's
   // workloads, merged with what it holds; none left, no record. An empty body reads. `by` says who sets them, as a schedule's. A refusal

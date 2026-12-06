@@ -327,14 +327,25 @@ export function createController({
   // timeout. Never a failed check or wake.
   const readLevels = createLevelsReader({
     router: () => store.getRouterSettings?.(),
-    organization: async () => organizationOf((await store.getManagerSettings?.()) ?? null),
+    // `pushed`: the manager wrote the document, whatever it holds (the status then shows the manager's level).
+    organization: async () => {
+      const stored = (await store.getManagerSettings?.()) ?? null;
+      return { ...organizationOf(stored), pushed: stored !== null };
+    },
   }, { log });
   async function routerLevel() {
     const { router, organization, unreadable, errors } = await readLevels();
     // A read that failed keeps the last level, and the health says it could not be read.
-    const known = organization ?? { level: null, page: null, error: null, readAt: null };
+    const known = organization ?? { level: null, page: null, error: null, readAt: null, pushed: false };
     const managerState = errors && 'organization' in errors ? { ...known, error: errors.organization } : known;
-    return { router, organization: managerState.level, managerState, ...(unreadable ? { unreadable } : {}) };
+    return { router, organization: managerState.level, managerState, ...(unreadable ? { unreadable } : {}), ...(errors ? { errors } : {}) };
+  }
+  // The same read for an answer, an onboarding or a settings write (actions.mjs, onboarding.mjs and its REST routes): one reader and
+  // one rule for the four. Where the check decides nothing, on a level never read, these fail: an unreadable level is no unset one.
+  async function levels() {
+    const read = await routerLevel();
+    if (read.unreadable) throw new Error(`the settings levels cannot be read: ${Object.entries(read.errors).map(([level, error]) => `${level}: ${error}`).join('; ')}`);
+    return read;
   }
 
   // The configuration a check, a wake, a nap or a release acts on: the stored one resolved through the levels (levels.mjs), marked
@@ -1955,5 +1966,5 @@ export function createController({
     }
   }
 
-  return { noteTags, refreshLists, routerInfo, wake, beginWake, wakeNow, nap, napNow, release, check, pause, resume, pausesFor, shownPauses, idleView };
+  return { noteTags, refreshLists, routerInfo, levels, wake, beginWake, wakeNow, nap, napNow, release, check, pause, resume, pausesFor, shownPauses, idleView };
 }

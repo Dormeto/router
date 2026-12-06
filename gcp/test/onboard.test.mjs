@@ -2356,7 +2356,7 @@ test('an onboarding without idleMinutes: inherits lists it, the configuration is
   assert.equal((await onboarding.list())[0].settingsFrom.idleMinutes, 'router');
 });
 
-test('the organization\'s level (router/manager) shows in the workload: its settings, from organization, its hibernate as the manager\'s; the router\'s wins; unreadable counts as unset', async () => {
+test('the organization\'s level (router/manager) shows in the workload: its settings, from organization, its hibernate as the manager\'s; the router\'s wins; unreadable, the last one read is kept', async () => {
   const { store, onboarding } = setup();
   await onboarding.onboard(INPUT);
   let pushed = { settings: { workloads: { hibernate: false, defaults: { idleMinutes: 45 } } }, etag: 'e', at: 1 };
@@ -2369,7 +2369,7 @@ test('the organization\'s level (router/manager) shows in the workload: its sett
   const router = await onboarding.show('demo');
   assert.deepEqual([router.settings.idleMinutes, router.settingsFrom.idleMinutes, router.hibernation.from], [5, 'router', 'router']);
   store.getManagerSettings = async () => { throw new Error('unavailable'); };
-  assert.equal((await onboarding.show('demo')).hibernation.manager, null);
+  assert.equal((await onboarding.show('demo')).hibernation.manager, false);
   pushed = null;
 });
 

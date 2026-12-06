@@ -124,7 +124,7 @@ const STANDALONE_STATUS = ['workloadId', 'name', 'kind', 'resource', 'router', '
 
 // `controller`: controller-core.mjs's; `onboarding`: onboarding.mjs's; `router`: `{ name, version, build, project, region }`; `lists`:
 // the router's IP lists (DMT_IP_LISTS). `act(payload)` answers `{ status, body }`.
-export function createActions({ controller, onboarding, store, router, lists = [], reporter = null, now = Date.now, log }) {
+export function createActions({ controller, onboarding, store, router, lists = [], reporter = null, upgrades = null, now = Date.now, log }) {
   // The actions both routers share (lambda/src/lib/manager-actions.mjs), on this router's ports (onboarding.mjs's).
   const manager = onboarding?.manager;
   // The organization's level (router/manager): what the levels read, and the manager's as AWS's hibernation shows it, null while the
@@ -396,7 +396,8 @@ export function createActions({ controller, onboarding, store, router, lists = [
 
   const ACTIONS = {
     // AWS's answer, and where this router's reports stand (report.mjs): the CLI's `dormeto gcp routers show` reads them too.
-    router: async () => ({ ...(await controller.routerInfo()), report: await readReport(store) }),
+    // `upgrade`: whether the manager may ask this router to upgrade itself (upgrade.mjs), and its last upgrade.
+    router: async () => ({ ...(await controller.routerInfo()), report: await readReport(store), ...(upgrades ? { upgrade: await upgrades.info() } : {}) }),
     list,
     status,
     'request-nap': (payload) => manager.requestNap(payload),
@@ -419,6 +420,11 @@ export function createActions({ controller, onboarding, store, router, lists = [
     // AWS's report (controller-core.mjs): the workload's row put on the manager's bus, so the manager lists it before the next check.
     report: async ({ workloadId }) => ({ reported: reporter ? await reporter.listed(workloadId) : false }),
     'manager-settings': pushManagerSettings,
+    // The router's upgrade of itself to a newer release of Dormeto's image (upgrade.mjs); `op: 'get'` reads the last one.
+    upgrade: ({ op, version, digests, access, by }) => {
+      if (!upgrades) throw new Refusal(409, 'unsupported', 'this router has no upgrade of itself');
+      return op === 'get' ? upgrades.get() : upgrades.request({ version, digests, access, by });
+    },
   };
 
   return async function act(payload) {

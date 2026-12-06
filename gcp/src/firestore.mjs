@@ -134,6 +134,8 @@ export function createFirestoreStore({ google, project, database, region = datab
 
   const pauseOf = (workloadId, doc) => ({ workloadId, ...doc.value.pause });
   const ROUTER_PAUSE = 'router/pause';
+  const INSTALL_RECORD = 'install/record';
+  const ROUTER_UPGRADE = 'router/upgrade';
   // A workload's pauses are `pauses/<id>` (the operator's) and `pauses/<id>#<exclusionId>` (an exclusion's; an id never holds `#`).
   const pausePath = (workloadId, exclusionId) => `pauses/${workloadId}${exclusionId ? `#${exclusionId}` : ''}`;
   // The same document in a URL: its id's characters encoded (a `#` would be taken for the fragment).
@@ -259,6 +261,27 @@ export function createFirestoreStore({ google, project, database, region = datab
         ...(router ? [pauseOf(null, router)] : []),
         ...(await listAll('pauses')).map(pauseDocOf),
       ];
+    },
+
+    // The install record the CLI writes (dormeto gcp routers install): the document install/record, its one field `data` the
+    // record as JSON; null before any install. putInstall changes the keys given and keeps the others, unless the
+    // record changed meanwhile (the CLI's run wins: the write is refused by its precondition).
+    async getInstall() {
+      const doc = await read(INSTALL_RECORD);
+      return doc?.value.data ? JSON.parse(doc.value.data) : null;
+    },
+    async putInstall(patch) {
+      const doc = await read(INSTALL_RECORD);
+      if (!doc?.value.data) throw new Error('no install record: dormeto gcp routers install writes it');
+      const data = JSON.stringify({ ...JSON.parse(doc.value.data), ...patch });
+      await commit([{ update: { name: named(INSTALL_RECORD), fields: toFields({ data }) }, currentDocument: { updateTime: doc.updateTime } }]);
+    },
+    // The router's last upgrade of itself (upgrade.mjs), or null.
+    async getUpgrade() {
+      return (await read(ROUTER_UPGRADE))?.value.upgrade ?? null;
+    },
+    async putUpgrade(upgrade) {
+      await commit([{ update: { name: named(ROUTER_UPGRADE), fields: toFields({ upgrade }) } }]);
     },
 
     // The router-wide pause, as stored: { by, at, reason, until?, keepAsleep }, or null.

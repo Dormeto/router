@@ -1042,3 +1042,23 @@ test('putManagerSettings: a settings.json Firestore would refuse as fields, a cu
   docs.set('router/manager', { fields: toFields({ settings: { workloads: { hibernate: false } }, etag: 'e0', at: 6 }), updateTime: 't' });
   assert.deepEqual(await store.getManagerSettings(), { settings: { workloads: { hibernate: false } }, etag: 'e0', at: 6 });
 });
+
+test('the install record (install/record, the CLI\'s): read from its JSON field, and patched keeping every other key', async () => {
+  const { store, docs } = setup();
+  assert.equal(await store.getInstall(), null);
+  await assert.rejects(store.putInstall({ routerVersion: '0.45.0' }), /no install record/);
+  const record = { cli: '0.17.0', image: 'europe-docker.pkg.dev/dormeto-releases/router/router:0.44.0', routerVersion: '0.44.0', digest: 'sha256:old', features: ['upgrades'], grants: [{ role: 'r' }] };
+  docs.set('install/record', { fields: { data: { stringValue: JSON.stringify(record) } }, updateTime: '2026-03-10T11:00:00.000000Z' });
+  assert.deepEqual(await store.getInstall(), record);
+  await store.putInstall({ routerVersion: '0.45.0', digest: 'sha256:new' });
+  assert.deepEqual(await store.getInstall(), { ...record, routerVersion: '0.45.0', digest: 'sha256:new' });
+  assert.deepEqual(Object.keys(docs.get('install/record').fields), ['data'], 'the document keeps its one field');
+});
+
+test('the upgrade (router/upgrade): none, then the last one written', async () => {
+  const { store } = setup();
+  assert.equal(await store.getUpgrade(), null);
+  await store.putUpgrade({ version: '0.45.0', state: 'running', startedAt: 5 });
+  await store.putUpgrade({ version: '0.45.0', state: 'done', startedAt: 5, endedAt: 9 });
+  assert.deepEqual(await store.getUpgrade(), { version: '0.45.0', state: 'done', startedAt: 5, endedAt: 9 });
+});

@@ -48,7 +48,10 @@ test('check parses the Google Cloud entry points too', () => {
 test('the Containerfile builds the one image from a distroless Node 24 and carries only what the roles import', () => {
   const file = read('gcp/Containerfile');
   assert.match(file, /^FROM gcr\.io\/distroless\/nodejs24-debian12\b/m);
-  for (const copied of ['package.json', 'lambda/src/lib', 'gcp/src']) assert.ok(file.includes(copied), copied);
+  for (const copied of ['package.json', 'lambda/src/lib', 'gcp/src', 'gcp/access.json']) assert.ok(file.includes(`COPY ${copied} `), copied);
+  // What a module of the image imports outside gcp/src and lambda/src/lib is copied too: the controller's two JSON files.
+  const imported = [...read('gcp/src/controller.mjs').matchAll(/from '(\.\.\/[^']+\.json)'/g)].map((m) => m[1]);
+  assert.deepEqual(imported.sort(), ['../../package.json', '../access.json']);
   assert.doesNotMatch(file, /gcp\/test|lambda\/test|node_modules/);
   assert.match(file, /^CMD \["gcp\/src\/server\.mjs"\]/m);
 });

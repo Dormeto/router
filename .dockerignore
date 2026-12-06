@@ -3,3 +3,4 @@
 !lambda/src/lib
 !gcp/src
 !gcp/tools/probe.mjs
+!gcp/access.json

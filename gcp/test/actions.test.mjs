@@ -9,6 +9,7 @@ import { createControllerApi } from '../src/controller.mjs';
 import { createFirestoreStore } from '../src/firestore.mjs';
 import { organizationOf } from '../src/organization.mjs';
 import { fakeFirestore } from './firestore-fake.mjs';
+import { Refusal } from '../src/onboarding.mjs';
 import { GKE_INPUT, INPUT, REGION, WAKER, ZONE, onGke, setup, virtualClock } from './world.mjs';
 
 const iso = (ms) => new Date(ms).toISOString();
@@ -908,4 +909,38 @@ test('report: the manager\'s ask after an onboarding has the router put the work
   assert.deepEqual(asked, ['shop', 'gone']);
   const none = createActions({ controller: null, onboarding: null, store: {}, router: { name: `dmtr-${REGION}` }, log });
   assert.deepEqual(await none({ action: 'report', workloadId: 'shop', refusals: true }), { status: 200, body: { reported: false } });
+});
+
+test('upgrade: the action asks the router\'s upgrade of itself, op get reads the last one, a refusal keeps its reason, and the task runs the work', async () => {
+  const log = { info: () => {}, warn: () => {}, error: () => {} };
+  const asked = [];
+  const upgrades = {
+    request: async (payload) => {
+      asked.push(payload);
+      if (payload.version === '0.1.0') throw new Refusal(409, 'not-newer', 'this router runs 0.44.0: 0.1.0 is not newer');
+      return { operation: 'upgrade', state: 'running', version: payload.version, from: '0.44.0' };
+    },
+    get: async () => ({ state: 'none' }),
+    work: async () => ({ state: 'done', version: '0.45.0' }),
+    info: async () => ({ allowed: true, image: 'dormeto', access: 'abc', last: null }),
+  };
+  const controller = { routerInfo: async () => ({ router: { name: `dmtr-${REGION}` } }) };
+  const firestore = fakeFirestore();
+  const reportless = createFirestoreStore({ google: { request: firestore.request }, project: 'p', database: `dmtr-${REGION}` });
+  const act = createActions({ controller, onboarding: null, store: reportless, router: { name: `dmtr-${REGION}` }, upgrades, log });
+  const ask = { action: 'upgrade', version: '0.45.0', digests: { europe: 'sha256:x' }, access: 'abc', by: 'ann' };
+  assert.deepEqual(await act(ask), { status: 200, body: { operation: 'upgrade', state: 'running', version: '0.45.0', from: '0.44.0' } });
+  assert.deepEqual(asked, [{ version: '0.45.0', digests: { europe: 'sha256:x' }, access: 'abc', by: 'ann' }]);
+  assert.deepEqual(await act({ action: 'upgrade', op: 'get' }), { status: 200, body: { state: 'none' } });
+  assert.deepEqual(await act({ ...ask, version: '0.1.0' }), { status: 409, body: { error: 'this router runs 0.44.0: 0.1.0 is not newer', reason: 'not-newer' } });
+  assert.deepEqual((await act({ ...ask, version: '0.1.0', refusals: true })).body.refused.message, 'this router runs 0.44.0: 0.1.0 is not newer');
+  // The task of the router's queue.
+  const handler = createControllerApi({ core: null, onboarding: null, config: {}, actions: act, upgrades });
+  const res = await handler(request('POST', '/v1/tasks', JSON.stringify({ action: 'upgrade' })));
+  assert.deepEqual([res.statusCode, JSON.parse(res.body)], [200, { state: 'done', version: '0.45.0' }]);
+  // The router's answer says whether the manager may ask.
+  assert.deepEqual((await act({ action: 'router' })).body.upgrade, { allowed: true, image: 'dormeto', access: 'abc', last: null });
+  // A controller built without it (no test of another module wires it) refuses the action and the task.
+  const none = createActions({ controller, onboarding: null, store: {}, router: { name: `dmtr-${REGION}` }, log });
+  assert.equal((await none(ask)).body.reason, 'unsupported');
 });

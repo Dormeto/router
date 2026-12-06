@@ -8,6 +8,7 @@ import { logger } from '../../lambda/src/lib/log.mjs';
 import { parseLists } from '../../lambda/src/lib/list-cache.mjs';
 import { downloadText } from '../../lambda/src/lib/list-refresh.mjs';
 import PACKAGE from '../../package.json' with { type: 'json' };
+import MANIFEST from '../access.json' with { type: 'json' };
 import { createActions } from './actions.mjs';
 import { createCloudSql } from './cloudsql.mjs';
 import { createCompute } from './compute.mjs';
@@ -21,7 +22,10 @@ import { createIdleSignals } from './idle-signals.mjs';
 import { createOnboarding, Refusal } from './onboarding.mjs';
 import { customPagesOf } from './pages.mjs';
 import { createReporter, readReport, withReports } from './report.mjs';
+import { createRun } from './run.mjs';
 import { createTasks } from './tasks.mjs';
+import { createUpgrade } from './upgrade.mjs';
+import { accessDigest } from './access-digest.mjs';
 import { createUrlMaps } from './urlmaps.mjs';
 
 const WORKLOADS = '/v1/workloads';
@@ -79,7 +83,7 @@ function forceOf(query) {
 
 // `actions`: actions.mjs's `act`, the manager's route; none, the route is not there. `report()`: where the router's reports to the
 // manager stand (report.mjs's readReport), in the health; none, the health has no `report`.
-export function createControllerApi({ core, onboarding, config, actions, report }) {
+export function createControllerApi({ core, onboarding, config, actions, report, upgrades = null }) {
   const TASKS = {
     wake: ({ workloadId, wakeId }) => {
       if (typeof wakeId !== 'string' || !wakeId) throw bad('a wake task needs its wakeId');
@@ -92,12 +96,17 @@ export function createControllerApi({ core, onboarding, config, actions, report 
       if (!Array.isArray(names) || names.some((name) => typeof name !== 'string')) throw bad('a refreshLists task needs its names');
       return core.refreshLists(names);
     },
+    // The router's upgrade of itself, queued by the `upgrade` action (upgrade.mjs).
+    upgrade: () => {
+      if (!upgrades) throw bad('this router has no upgrade of itself');
+      return upgrades.work();
+    },
   };
   // The one action that belongs to no workload.
-  const WORKLOADLESS = new Set(['refreshLists']);
+  const WORKLOADLESS = new Set(['refreshLists', 'upgrade']);
 
   async function task(body) {
-    if (!Object.hasOwn(TASKS, body.action ?? '')) throw bad('action must be wake, nap or release (or refreshLists, which has no workload)');
+    if (!Object.hasOwn(TASKS, body.action ?? '')) throw bad('action must be wake, nap or release (or refreshLists or upgrade, which have no workload)');
     if (!WORKLOADLESS.has(body.action)) await onboarding.find(body.workloadId);
     return TASKS[body.action](body);
   }
@@ -209,8 +218,26 @@ export function fromEnvironment(env = process.env, { fetch, log = logger } = {})
   });
   const onboarding = createOnboarding({ store, compute, cloudsql, gke, urlmaps, regionalUrlmaps, core, config, customPages, log });
   const router = { name: `dmtr-${config.region}`, version: config.version, build: config.build, project: config.project, region: config.region };
-  actions = createActions({ controller: core, onboarding, store, router, lists, reporter, log });
-  const handler = createControllerApi({ core, onboarding, config, actions, report: () => readReport(firestore) });
+  // The router's upgrade of itself when the manager asks (upgrade.mjs): the health is asked at the controller's URL, which
+  // serves the new revision once it is ready, with the service account's identity token (the invoker check).
+  const identity = createIdentityTokens({ fetch });
+  const upgrades = createUpgrade({
+    store: firestore,
+    run: createRun({ google, project, region: config.region }),
+    tasks: createTasks({ google, project, region: env.DMT_REGION, queue: env.DMT_QUEUE, serviceAccount: env.DMT_SERVICE_ACCOUNT }),
+    config,
+    accessDigest: accessDigest(MANIFEST),
+    health: async () => {
+      const res = await (fetch ?? globalThis.fetch)(`${config.controllerUrl}/v1/health`, {
+        headers: { authorization: `Bearer ${await identity.token(config.controllerUrl)}` }, signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.json()).version;
+    },
+    log,
+  });
+  actions = createActions({ controller: core, onboarding, store, router, lists, reporter, upgrades, log });
+  const handler = createControllerApi({ core, onboarding, config, actions, report: () => readReport(firestore), upgrades });
   // SIGTERM commits the buffered stats (server.mjs).
   handler.flush = () => store.flushStats();
   return handler;

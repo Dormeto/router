@@ -83,6 +83,21 @@ export async function scaledObjectOf(k8s, ref) {
   return { name: found.metadata.name, paused: paused === '0' ? null : paused };
 }
 
+// Whether a KEDA ScaledObject of the owner has minReplicaCount 0 (KEDA's default when unset): it scales the owner to zero
+// while the workload is awake, the check would read it as stopped by hand, and a wake's one replica would be scaled down
+// again. Both clouds' onboardings refuse it, each in the same words (its own file's, where the website reads Google
+// Cloud's). No KEDA on the cluster, or none for the owner: false.
+export async function kedaToZero(k8s, ref) {
+  let objects;
+  try {
+    objects = await k8s.list(scaledObjects(ref.namespace));
+  } catch (err) {
+    if (err?.status === 404) return false;
+    throw err;
+  }
+  return objects.some((s) => s.spec?.scaleTargetRef?.name === ref.owner.name && (s.spec.scaleTargetRef.kind ?? 'Deployment') === ref.owner.kind && (s.spec.minReplicaCount ?? 0) === 0);
+}
+
 // { backends, ignored }: the workload's owner, unless the target group's targets are pods of something else (never a
 // scale of the wrong owner) or it is gone. Instance targets (a NodePort Service) are nodes, not compared with pods.
 export async function k8sBackend({ elbv2, kubernetesOf }, cfg) {

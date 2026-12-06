@@ -15,7 +15,7 @@
 import { failureError } from '../../lambda/src/lib/failures.mjs';
 import { CLUSTER_TTL_MS, createKubernetes, KubernetesError, TIMEOUTS } from '../../lambda/src/lib/k8s.mjs';
 import { askRights, GKE_RULES } from '../../lambda/src/lib/kube-access.mjs';
-import { k8sId, k8sRecord, k8sStatus, KEDA_PAUSE, livePods, ownerOf, ready, resumeK8s, scaledObjectOf, sleepK8s, wakeK8s } from '../../lambda/src/lib/kubernetes.mjs';
+import { k8sId, k8sRecord, k8sStatus, KEDA_PAUSE, kedaToZero, livePods, ownerOf, ready, resumeK8s, scaledObjectOf, sleepK8s, wakeK8s } from '../../lambda/src/lib/kubernetes.mjs';
 
 const CONTAINER = 'https://container.googleapis.com/v1';
 const REQUEST_MS = TIMEOUTS.connect + TIMEOUTS.idle;
@@ -217,19 +217,6 @@ export async function ownerChanged({ compute, kubernetesOf }, backend, readServi
   return problem && `${problem}: if this lasts, offboard and onboard again, naming the owner behind the load balancer`;
 }
 
-// A KEDA ScaledObject of the owner with minReplicaCount 0 (KEDA's default when unset) scales it to zero while the workload is awake: refused. No KEDA on the cluster, or none for the owner: null.
-async function kedaToZero(k8s, backend) {
-  let objects;
-  try {
-    objects = await k8s.list(`/apis/keda.sh/v1alpha1/namespaces/${backend.namespace}/scaledobjects`);
-  } catch (err) {
-    if (err?.status === 404) return null;
-    throw err;
-  }
-  const zero = objects.some((s) => s.spec?.scaleTargetRef?.name === backend.owner.name && (s.spec.scaleTargetRef.kind ?? 'Deployment') === backend.owner.kind && (s.spec.minReplicaCount ?? 0) === 0);
-  return zero ? `KEDA scales ${ownerText(backend)} to zero itself (minReplicaCount: 0): set it to 1 or more for Dormeto to nap it` : null;
-}
-
 // What the onboarding reads in the cluster, once the rights are the CLI's: why not, as reasons. A right per rule of the Role, the owner, the NEGs' endpoints against its
 // pods. A cluster refusing or out of reach is a refusal in its own words: the CLI takes back the RBAC it just added.
 export async function clusterProblems({ compute, kubernetesOf }, backend, negs) {
@@ -240,7 +227,8 @@ export async function clusterProblems({ compute, kubernetesOf }, backend, negs) 
     const object = await ownerOf(k8s, backend);
     if (!object) return [`${ownerText(backend)} not found in GKE cluster ${clusterText(backend.cluster)}`];
     const problem = await endpointsProblem(compute, k8s, backend, object, negs);
-    const keda = await kedaToZero(k8s, backend);
+    // KEDA would scale the owner to zero while the workload is awake (the shared read): refused, in the words EKS's onboarding says too.
+    const keda = (await kedaToZero(k8s, backend)) && `KEDA scales ${ownerText(backend)} to zero itself (minReplicaCount: 0): set it to 1 or more for Dormeto to nap it`;
     return [problem, keda].filter(Boolean);
   } catch (err) {
     if (err?.name !== 'KubernetesError' && !err?.kind) throw err;

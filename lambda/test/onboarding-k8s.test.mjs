@@ -17,12 +17,12 @@ const grouped = () => ({ cluster: 'eks-demo', namespace: 'demo', owner: { kind: 
 
 // The customer's cluster and load balancer: the Ingress web in its group (rule 2 on the ALB), its target group with the
 // pod; the controller makes Dormeto's rule (priority 1, its own target group) from Dormeto's Ingress.
-function setup({ ingress = k8sCustomerIngress(), stuck = false, scaledObjects = [] } = {}) {
+function setup({ ingress = k8sCustomerIngress(), stuck = false, scaledObjects = [], keda = true } = {}) {
   const a = fakeAccount();
   const tg = a.customer.targetGroup('k8s-demo-web', { type: 'ip', targets: [{ Id: '10.0.1.1' }] });
   const ours = a.customer.targetGroup('k8s-demo-dormeto', { type: 'ip' });
   const customerRule = a.customer.rule(2, tg, { host: 'web.example.com', path: '/*' });
-  const k8s = fakeKubernetes({ owners: [k8sOwner('web', { replicas: 2 })], pods: [k8sPod('web-1', { ip: '10.0.1.1' })], ingresses: [ingress], scaledObjects });
+  const k8s = fakeKubernetes({ owners: [k8sOwner('web', { replicas: 2 })], pods: [k8sPod('web-1', { ip: '10.0.1.1' })], ingresses: [ingress], scaledObjects, keda });
   k8s.state.review = { resourceRules: ROUTER_RULES.map((r) => ({ apiGroups: [r.group], resources: r.resources, verbs: r.verbs })), incomplete: false };
   let lagging = null;
   k8s.state.onIngress = (object, before) => {
@@ -196,7 +196,7 @@ async function asleep(s, kube) {
 }
 
 test('offboarding an asleep grouped Ingress workload gives its replicas back and unpauses KEDA first, then removes Dormeto\'s Ingress (review focus 5)', async () => {
-  const s = setup({ scaledObjects: [{ metadata: { name: 'web-scaler', namespace: 'demo' }, spec: { scaleTargetRef: { name: 'web' } } }] });
+  const s = setup({ scaledObjects: [{ metadata: { name: 'web-scaler', namespace: 'demo' }, spec: { scaleTargetRef: { name: 'web' }, minReplicaCount: 1 } }] });
   await asleep(s, grouped());
   const { steps } = await s.onboarding.offboard({ workloadId: s.id, by: 'alice' });
   assert.deepEqual(steps.slice(0, 2).map((x) => [x.name, x.status]), [['restore replicas', 'done'], ['Kubernetes switch', 'done']]);
@@ -228,5 +228,49 @@ test('an asleep Kubernetes workload whose replicas cannot be given back is not o
   s.k8s.state.owners = [];
   await assert.rejects(s.onboarding.offboard({ workloadId: s.id, by: 'alice' }), /restore replicas: .*not found/);
   assert.ok(s.k8s.state.ingresses.some((i) => i.metadata.name.startsWith('dormeto-')));
+  assert.ok(await s.a.store.getConfig(s.id));
+});
+
+// A KEDA ScaledObject that scales the owner to zero itself (Google Cloud's F13, the same sentence on both clouds).
+const KEDA_TO_ZERO = 'KEDA scales Deployment demo/web to zero itself (minReplicaCount: 0): set it to 1 or more for Dormeto to nap it';
+const scaler = (minReplicaCount, target = { name: 'web' }) => ({ metadata: { name: 'web-scaler', namespace: 'demo' }, spec: { scaleTargetRef: target, ...(minReplicaCount === undefined ? {} : { minReplicaCount }) } });
+
+for (const [name, minReplicaCount] of [['has minReplicaCount 0', 0], ['leaves minReplicaCount unset, KEDA\'s default being 0', undefined]]) {
+  test(`a Kubernetes workload whose KEDA ScaledObject ${name} is refused at preview and at onboard, in GKE's words, before anything is changed`, async () => {
+    const s = setup({ scaledObjects: [scaler(minReplicaCount)] });
+    const preview = await s.onboarding.preview({ targetGroupArn: s.tg, kubernetes: grouped() });
+    assert.equal(preview.ok, false);
+    assert.deepEqual(preview.problems, [KEDA_TO_ZERO]);
+    await assert.rejects(s.onboarding.onboard({ targetGroupArn: s.tg, kubernetes: grouped(), by: 'alice' }), { message: `cannot onboard ${s.id}: ${KEDA_TO_ZERO}` });
+    assert.ok(s.a.state.calls.every((c) => c.startsWith('describe') || c.startsWith('list')), s.a.state.calls.join(', '));
+    assert.deepEqual(k8sWrites(s.k8s), []);
+    assert.equal(await s.a.store.getConfig(s.id), null);
+  });
+}
+
+for (const [name, cluster] of [
+  ['is at 1', { scaledObjects: [scaler(1)] }],
+  ['is absent', {}],
+  ['is another owner\'s', { scaledObjects: [scaler(0, { name: 'admin' })] }],
+  ['is a StatefulSet\'s of the same name', { scaledObjects: [scaler(0, { name: 'web', kind: 'StatefulSet' })] }],
+]) {
+  test(`a Kubernetes workload whose KEDA ScaledObject ${name} is not refused`, async () => {
+    const s = setup(cluster);
+    const preview = await s.onboarding.preview({ targetGroupArn: s.tg, kubernetes: grouped() });
+    assert.deepEqual(preview.problems, []);
+  });
+}
+
+test('a Kubernetes workload on a cluster with no KEDA is not refused', async () => {
+  const s = setup({ scaledObjects: [scaler(0)], keda: false });
+  assert.deepEqual((await s.onboarding.preview({ targetGroupArn: s.tg, kubernetes: grouped() })).problems, []);
+});
+
+test('a Kubernetes workload already onboarded is not refused for a ScaledObject at 0: its preview and its onboarding run again as before', async () => {
+  const s = setup({ scaledObjects: [scaler(1)] });
+  await s.onboarding.onboard({ targetGroupArn: s.tg, kubernetes: grouped(), by: 'alice' });
+  s.k8s.state.scaledObjects[0].spec.minReplicaCount = 0;
+  assert.deepEqual((await s.onboarding.preview({ targetGroupArn: s.tg, kubernetes: grouped() })).problems, []);
+  await s.onboarding.onboard({ targetGroupArn: s.tg, kubernetes: grouped(), by: 'alice' });
   assert.ok(await s.a.store.getConfig(s.id));
 });

@@ -170,7 +170,9 @@ StatefulSet of an EKS cluster, behind an ALB of the AWS Load Balancer Controller
 TargetGroupBinding), is napped by scaling its owner to 0 through the `scale` subresource once its pods are drained, and
 woken by giving back its recorded replicas (at least 1). A KEDA ScaledObject is paused at 0
 (`autoscaling.keda.sh/paused-replicas: "0"`) for the nap and given back its own pause at the wake; an HPA needs nothing
-(it leaves a target at 0 replicas alone). The router calls the cluster's API over HTTPS with an EKS token its role
+(it leaves a target at 0 replicas alone). The onboarding refuses a new workload whose ScaledObject has
+`minReplicaCount: 0`, set or left to KEDA's default, as on GKE and in the same words (Not released yet: router 0.45.0).
+The router calls the cluster's API over HTTPS with an EKS token its role
 signs and the certificate authority from `eks:DescribeCluster` (no Kubernetes library in the bundles). The endpoint
 may be public and open to every address (called directly), or private, or public but limited to some addresses, with
 private access on: the calls then go through a **proxy**, a small function of the router's bundle (`kube-proxy.mjs`) that

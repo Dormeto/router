@@ -6,7 +6,7 @@ import { checkName } from './names.mjs';
 import { tagsProblem } from './tags.mjs';
 import { cleanConditions, forwardTargetGroups, listRules, passable, ruleTags, sameConditions, shadowGap, unshadowable } from './rules.mjs';
 import { conditionsOf } from './route.mjs';
-import { k8sBackend, wakeK8s } from './kubernetes.mjs';
+import { k8sBackend, kedaToZero, wakeK8s } from './kubernetes.mjs';
 import {
   applyIngressRoute, dormetoIngress, dormetoIngressName, ingressDrift, ingressPath, patchCustomerIngress, patchedPaths, restoreCustomerIngress, waitRoute, weightsOf,
 } from './kube-route.mjs';
@@ -337,7 +337,8 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
 
   // A Kubernetes candidate: its owner behind the target group (never pods of another owner), the router's rights in its
   // namespace, and the Ingress the switch goes through. paths: the rules Dormeto's Ingress adds to the load balancer.
-  async function kubernetesChecks(kube, targetGroupArn, workloadId) {
+  // A new workload whose KEDA scales its owner to zero itself is refused, as on GKE; one already onboarded is left as it is.
+  async function kubernetesChecks(kube, targetGroupArn, workloadId, { onboarded = false } = {}) {
     const refused = (problem) => ({ problems: [problem], backends: [], paths: 0 });
     if (!SWITCHES.includes(kube.switch)) return refused(`kubernetes: switch must be ${SWITCHES.slice(0, -1).join(', ')} or ${SWITCHES.at(-1)}`);
     if (!kube.cluster || !kube.namespace || !OWNER_KINDS.includes(kube.owner?.kind) || !kube.owner?.name) return refused('kubernetes: cluster, namespace and an owner (Deployment or StatefulSet) are required');
@@ -351,6 +352,10 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
       const found = await k8sBackend({ elbv2, kubernetesOf: async () => k8s }, cfg);
       problems.push(...found.ignored.map((i) => i.reason));
       backends.push(...found.backends.map((b) => ({ kind: 'k8s', id: b.id, tagged: null })));
+      // GKE's words (gcp/src/gke.mjs), pinned by both clouds' tests.
+      if (found.backends.length && !onboarded && await kedaToZero(k8s, kube)) {
+        problems.push(`KEDA scales ${kube.owner.kind} ${kube.namespace}/${kube.owner.name} to zero itself (minReplicaCount: 0): set it to 1 or more for Dormeto to nap it`);
+      }
       const missing = await checkRights(k8s, kube.namespace);
       if (missing.length) problems.push(`the router may not ${missing.join('; ')} in namespace ${kube.namespace}: ${CLUSTER_ROLE}`);
       if (kube.switch !== 'rule') {
@@ -419,7 +424,7 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
     if (waker?.ours && (waker.LoadBalancerArns ?? []).some((lb) => lb !== result.loadBalancerArn)) {
       problems.push(`the waker target group ${waker.TargetGroupName} is attached to another load balancer: a Lambda target group serves one load balancer`);
     }
-    const kube = kubernetes ? await kubernetesChecks(kubernetes, targetGroupArn, workloadId) : null;
+    const kube = kubernetes ? await kubernetesChecks(kubernetes, targetGroupArn, workloadId, { onboarded: existing?.appTargetGroupArn === targetGroupArn }) : null;
     // The customer's rules of a workload switched by an Ingress are never changed (the controller owns them).
     const switchedBy = kube && kubernetes.switch === 'ingress' ? `covered by Dormeto's Ingress ${kubernetes.namespace}/${dormetoIngressName({ workloadId })}`
       : kube && kubernetes.switch === 'patched-ingress' ? `patched: the actions annotation of Ingress ${kubernetes.namespace}/${kubernetes.ingress?.name}` : null;

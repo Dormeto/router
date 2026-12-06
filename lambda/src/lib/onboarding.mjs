@@ -892,11 +892,17 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
         repairs.push({ kind: 'backend tag restored', detail: `${KIND_TEXT[b.kind]} ${b.id}` });
       }
     }
-    const waker = await wakerGroup(workloadId);
-    const group = await targetGroup(cfg.appTargetGroupArn);
-    // Asleep, failed or between: the instrumentation sends to the waker; awake, to the application.
+    // During a nap or a wake the controller owns the route and switches it both ways (an aborted nap sends it back to
+    // the application while the state is still NAPPING): a repair then would undo its switch. Like the controller's
+    // check, nothing is expected of the route then; a real drift waits for the next check, at most 5 minutes.
+    const transition = run?.state === 'NAPPING' || run?.state === 'WAKING';
+    const waker = transition ? null : await wakerGroup(workloadId);
+    const group = transition ? null : await targetGroup(cfg.appTargetGroupArn);
+    // Asleep or failed: the instrumentation sends to the waker; awake, to the application.
     const target = run?.state === 'AWAKE' ? 'app' : 'waker';
-    if (cfg.kubernetes && cfg.kubernetes.switch !== 'rule') {
+    if (transition) {
+      // Nothing of the route is read or written.
+    } else if (cfg.kubernetes && cfg.kubernetes.switch !== 'rule') {
       // The controller owns the rules of an Ingress switch: the Ingress is applied again, never a rule.
       const [reason] = await ingressDrift({ elbv2, kubernetesOf }, cfg, target);
       const ingress = cfg.kubernetes.switch === 'ingress';
@@ -909,7 +915,7 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
     const at = new Date(now()).toISOString();
     for (const e of repairs) await store.putDrift(workloadId, { at, by, ...e });
     if (repairs.length) log.warn('DriftRepaired', { workloadId, by, repaired: repairs.map((e) => `${e.kind}: ${e.detail}`) });
-    return { repaired: repairs };
+    return transition ? { repaired: repairs, skipped: `the route is left alone while the workload is ${run.state}: the next check repairs it` } : { repaired: repairs };
   }
 
   // Remove the instrumentation, step by step, each step going on whatever the others did: rules first (traffic stays on

@@ -170,6 +170,21 @@ test('repair applies Dormeto\'s Ingress again, for the run\'s state, and never s
   assert.deepEqual((await s.onboarding.repair({ workloadId: s.id, by: 'check' })).repaired, [], 'nothing left');
 });
 
+for (const state of ['NAPPING', 'WAKING']) {
+  test(`repair leaves the Ingress switch alone while the workload is ${state}`, async () => {
+    const s = setup();
+    await s.onboarding.onboard({ targetGroupArn: s.tg, kubernetes: grouped(), by: 'alice' });
+    s.a.items.get(`${s.id}/RUN`).state = state;
+    const before = JSON.stringify(s.k8s.state.ingresses);
+    const from = s.a.state.calls.length;
+    const result = await s.onboarding.repair({ workloadId: s.id, by: 'event:ModifyRule' });
+    assert.deepEqual(result.repaired, []);
+    assert.match(result.skipped, new RegExp(state));
+    assert.equal(JSON.stringify(s.k8s.state.ingresses), before, 'the Ingress as the controller left it');
+    assert.deepEqual(writesSince(s, from), []);
+  });
+}
+
 // Puts an onboarded workload to sleep as a nap leaves it: the owner at 0, KEDA paused, the switch on the waker.
 async function asleep(s, kube) {
   await s.onboarding.onboard({ targetGroupArn: s.tg, kubernetes: kube, by: 'alice' });

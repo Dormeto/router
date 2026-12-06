@@ -417,6 +417,28 @@ test('a shadow created while the workload sleeps sends to the waker', async () =
   assert.deepEqual(shadowsOf(s.a).find((x) => x.shadows === added).weights, [['shop-app', 0], ['dmt-dev-shop', 1]]);
 });
 
+// Seen on eks-docs, 2026-11-22: an aborted nap puts the route back to the application while the state is still NAPPING;
+// a repair then (the CloudTrail event of the nap's own switch) read NAPPING as "to the waker" and undid the abort.
+for (const state of ['NAPPING', 'WAKING']) {
+  test(`repair writes no route while the workload is ${state}: the controller owns it then, and drift waits for the next check`, async () => {
+    const s = await onboarded();
+    s.a.items.get('shop/RUN').state = state;
+    const [shadow] = shadowsOf(s.a).filter((x) => x.shadows === s.main);
+    const weights = JSON.stringify(shadow.weights);
+    s.a.state.rules.delete(shadowsOf(s.a).find((x) => x.shadows === s.statics).arn);
+    delete s.a.state.instances.get('i-0aaa').tags[WORKLOAD];
+    const result = await s.onboarding.repair({ workloadId: 'shop', by: 'event:ModifyRule' });
+    assert.deepEqual(kinds(result), ['backend tag restored'], 'the tags are still repaired');
+    assert.match(result.skipped, new RegExp(`${state}.*next check`));
+    assert.equal(JSON.stringify(shadowsOf(s.a).find((x) => x.shadows === s.main).weights), weights, 'the route as the controller left it');
+    assert.ok(!shadowsOf(s.a).some((x) => x.shadows === s.statics), 'no shadow created during the transition');
+    assert.deepEqual(s.a.state.calls, ['describeInstances', 'createTags', 'putDrift'], 'no rule or target group read or written');
+    // The transition over, the next repair does it.
+    s.a.items.get('shop/RUN').state = 'AWAKE';
+    assert.deepEqual(kinds(await s.onboarding.repair({ workloadId: 'shop', by: 'check' })), ['shadow created']);
+  });
+}
+
 test('repair restores a backend tag the customer removed', async () => {
   const s = await onboarded();
   delete s.a.state.instances.get('i-0aaa').tags[WORKLOAD];

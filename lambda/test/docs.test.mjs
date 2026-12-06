@@ -86,6 +86,7 @@ test('the README says a schedule the router cannot read is answered as stored wi
 test('the README says a failed workload\'s release names what it stopped and hibernated, and which ways to asleep name nothing', () => {
   const readme = flat(read('README.md'));
   assert.match(readme, /The release of a failed workload, which stops its backends as a nap does, describes them the same way before stopping them: its event \(cause failed-released, or manager for a person's nap of a failed standalone workload\) carries stopped and the instances it hibernated, as a nap's and as Google Cloud's release/);
+  assert.match(readme, /A release that finds nothing running names nothing: after a nap that failed once it had scaled a group or a service to 0, its event has no stopped, never an empty list, so the manager lists that sleep as not described instead of pricing it at nothing; a backend it cannot read is still said as unknown\./);
   assert.match(readme, /The other ways to asleep carry none: a workload found stopped by the check \(external-stop, recovered\)\./);
   const controller = read('lambda/src/lib/controller-core.mjs');
   for (const cause of ['failed-released', 'external-stop', 'recovered']) assert.ok(controller.includes(`'${cause}'`), cause);

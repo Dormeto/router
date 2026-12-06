@@ -254,9 +254,9 @@ export function createController({
 
   // A failed workload whose backends run for nothing is stopped like a nap and left asleep behind the waker, its failure
   // kept (the last wake failed); requests wake it again, backed off (R7a, FinOps). Its ASLEEP event says what it stopped and
-  // hibernated, as a nap's and as Google Cloud's release (the review's R9). A standalone workload's (no waker, no request) ends
-  // its failure once asleep, is journaled as the person's nap when one asked it (`by`), and a release that fails is recorded as a
-  // nap's failure, not thrown (the final review of plan 5, I1, I2, M1, M9, M10).
+  // hibernated, as a nap's and as Google Cloud's release (the review's R9), when it found something to describe. A standalone
+  // workload's (no waker, no request) ends its failure once asleep, is journaled as the person's nap when one asked it (`by`), and
+  // a release that fails is recorded as a nap's failure, not thrown (the final review of plan 5, I1, I2, M1, M9, M10).
   async function release(workloadId, { by } = {}) {
     const run = await store.getRun(workloadId);
     if (run?.state !== STATES.FAILED) return { state: 'SKIPPED', reason: run?.state ?? 'unknown' };
@@ -283,7 +283,9 @@ export function createController({
       remove: ['instanceTypes', ...(standalone ? RELEASED_REMOVE : [])],
       cause: standalone ? releaseCause(by) : 'failed-released',
       ...(standalone && by ? { by } : {}),
-      event: { stopped, ...(hibernated.length ? { hibernated } : {}) },
+      // Nothing found running (a group or a service a failed nap already scaled to 0) names nothing: an empty list would read as
+      // a nap that stopped nothing, priced $0, where the sleep is not described.
+      event: { ...(stopped.length ? { stopped } : {}), ...(hibernated.length ? { hibernated } : {}) },
     });
     log.warn('FailedReleased', { workloadId, backends: records.length });
     return { state: asleep ? STATES.ASLEEP : 'SUPERSEDED' };

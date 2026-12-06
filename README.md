@@ -168,8 +168,10 @@ and whether a node autoscaler removes the nodes they free: Karpenter's labels, o
 without requests are said as unknown. The release of a failed workload, which stops its backends as a nap does, describes
 them the same way before stopping them: its event (cause `failed-released`, or `manager` for a person's nap of a failed
 standalone workload) carries `stopped` and the instances it hibernated, as a nap's and as Google Cloud's release (Not
-released yet: router 0.46.0). The other ways to asleep carry none: a workload found stopped by the check
-(`external-stop`, `recovered`).
+released yet: router 0.46.0). A release that finds nothing running names nothing: after a nap that failed once it had
+scaled a group or a service to 0, its event has no `stopped`, never an empty list, so the manager lists that sleep as
+not described instead of pricing it at nothing; a backend it cannot read is still said as unknown. The other ways to
+asleep carry none: a workload found stopped by the check (`external-stop`, `recovered`).
 
 **Kubernetes on EKS (router 0.29.0):** a workload whose application target group serves the pods of one Deployment or
 StatefulSet of an EKS cluster, behind an ALB of the AWS Load Balancer Controller (from an Ingress or a

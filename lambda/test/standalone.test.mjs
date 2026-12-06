@@ -704,6 +704,13 @@ test('a failed standalone workload\'s release names what it stopped in its ASLEE
   assert.deepEqual([asked.causes(), asked.changes[0].stopped], [[[STATES.ASLEEP, 'manager']], [{ kind: 'ec2', type: 't3.medium', count: 1, os: 'Linux' }]]);
 });
 
+test('a failed standalone workload\'s release that finds its group already at 0 names no stopped items: the event has no empty list', async () => {
+  const s = setup({ kind: 'asg', state: 'stopped' });
+  s.store.state.run = { state: STATES.FAILED, failedAt: s.clock.now() - 121 * MINUTE, consecutiveFailures: 1, failure: JSON.stringify({ kind: 'timeout', step: 'nap', message: 'x' }) };
+  assert.deepEqual(await s.handler({ action: 'release', workloadId: ID }), { state: STATES.ASLEEP });
+  assert.deepEqual([s.causes(), 'stopped' in s.changes[0]], [[[STATES.ASLEEP, 'failed-released']], false]);
+});
+
 test('final review (plan 5), M9: only a person\'s nap releases a failed workload; a nap no one asked is skipped', async () => {
   const s = setup({ state: 'stopped', run: { state: STATES.FAILED, failedAt: Date.UTC(2026, 10, 23, 9, 59), consecutiveFailures: 1, failure: wakeFailure() } });
   assert.deepEqual(await s.handler({ action: 'nap', workloadId: ID }), { state: 'SKIPPED', reason: 'not awake (FAILED)' });

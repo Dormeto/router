@@ -2094,6 +2094,22 @@ test('release: its ASLEEP event names the instances it hibernated, as a nap\'s d
   assert.deepEqual(stops.find((x) => x.set?.state === STATES.ASLEEP).event, { stopped: [{ kind: 'ec2', type: 't3.medium', count: 1, os: 'Linux' }] });
 });
 
+// A release after a nap that timed out finds its group already at 0: an empty list would read, in the manager, as a nap that stopped
+// nothing ($0 saved) and replace the last nap's items. Not described, the phase stays not priced.
+test('release: one that finds nothing running names no stopped items in its event, never an empty list; what cannot be read is still said', async () => {
+  const s = asgSetup({ run: { state: STATES.FAILED, failedAt: 1, failure: '{"kind":"timeout","step":"nap"}' }, desired: 0, target: 'waker', healthy: 0 });
+  const specs = transitionsOf(s);
+  assert.equal((await s.handler({ action: 'release', workloadId: 'demo' })).state, STATES.ASLEEP);
+  const { event } = specs.find((x) => x.set?.state === STATES.ASLEEP);
+  assert.deepEqual(event, {});
+  // A group that runs, whose instances cannot be read: the unknown item is said.
+  const unread = asgSetup({ run: { state: STATES.FAILED, failedAt: 1, failure: '{"kind":"unhealthy"}' }, desired: 2, target: 'waker', healthy: 0 });
+  unread.ec2.describeInstances = async () => { throw new Error('UnauthorizedOperation'); };
+  const stops = transitionsOf(unread);
+  assert.equal((await unread.handler({ action: 'release', workloadId: 'demo' })).state, STATES.ASLEEP);
+  assert.deepEqual(stops.find((x) => x.set?.state === STATES.ASLEEP).event, { stopped: [{ kind: 'unknown', backend: 'asg:asg-demo', reason: 'UnauthorizedOperation' }] });
+});
+
 test('settings of the router: true is recorded with who and when, null removes the record (hibernation)', async () => {
   const s = setup({ run: { state: STATES.AWAKE } });
   const at = s.clock.now();

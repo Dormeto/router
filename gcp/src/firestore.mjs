@@ -78,6 +78,11 @@ const pagePath = (level) => {
   throw new TypeError(`unknown waiting page level: ${JSON.stringify(level)}`);
 };
 
+// The same value, whatever the order of its maps' fields: Firestore gives a map's fields in no fixed order, so two reads of one
+// document differ as JSON texts (seen live on router/upgrade, 2026-12-06).
+const canonical = (value) => JSON.stringify(value, (_key, v) => (v && typeof v === 'object' && !Array.isArray(v)
+  ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v));
+const same = (a, b) => canonical(a ?? null) === canonical(b ?? null);
 const lostPrecondition = (err) => err?.status === 'FAILED_PRECONDITION' || err?.status === 'ABORTED';
 const isStatus = (status) => (err) => err?.status === status;
 
@@ -226,7 +231,7 @@ export function createFirestoreStore({ google, project, database, region = datab
     async replaceSchedule(workloadId, from, next) {
       const path = `schedules/${workloadId}`;
       const doc = await read(path);
-      if (!doc || JSON.stringify(doc.value.schedule) !== JSON.stringify(from)) return false;
+      if (!doc || !same(doc.value.schedule, from)) return false;
       const precondition = { currentDocument: { updateTime: doc.updateTime } };
       try {
         await commit([next ? { update: { name: named(path), fields: toFields({ schedule: next }) }, ...precondition } : { delete: named(path), ...precondition }]);
@@ -284,7 +289,7 @@ export function createFirestoreStore({ google, project, database, region = datab
     // overwrite each other: false when it changed meanwhile.
     async putUpgrade(upgrade, from) {
       const doc = await read(ROUTER_UPGRADE);
-      if (JSON.stringify(doc?.value.upgrade ?? null) !== JSON.stringify(from ?? null)) return false;
+      if (!same(doc?.value.upgrade, from)) return false;
       try {
         await commit([{ update: { name: named(ROUTER_UPGRADE), fields: toFields({ upgrade }) }, currentDocument: doc ? { updateTime: doc.updateTime } : { exists: false } }]);
         return true;

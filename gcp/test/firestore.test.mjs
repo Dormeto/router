@@ -1066,3 +1066,15 @@ test('the upgrade (router/upgrade): none, then written only from the state the w
   assert.equal(await store.putUpgrade({ ...running, state: 'failed' }, running), false, 'a work that read the state before it changed');
   assert.deepEqual(await store.getUpgrade(), done);
 });
+
+// Firestore answers a map's fields in no fixed order (seen live, 2026-12-06: each read of router/upgrade gave another): the
+// state a writer read is the stored one whatever the order of its fields.
+test('the upgrade is written from the state read, whatever the order Firestore gives its fields', async () => {
+  const { store } = setup();
+  const running = { version: '0.45.0', from: '0.44.0', state: 'running', step: 'queued', by: 'ann@example.com', startedAt: 5 };
+  assert.equal(await store.putUpgrade(running, null), true);
+  const shuffled = Object.fromEntries(Object.entries(running).reverse());
+  assert.equal(await store.putUpgrade({ ...running, step: 'read' }, shuffled), true, 'the same state, its fields in another order');
+  assert.equal((await store.getUpgrade()).step, 'read');
+  assert.equal(await store.putUpgrade({ ...running, step: 'waker' }, shuffled), false, 'a state that changed');
+});

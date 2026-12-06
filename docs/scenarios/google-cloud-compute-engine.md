@@ -465,7 +465,7 @@ AWS's bodies, answers and checks: a value that is not a whole number in its rang
 - **A router level never read on this controller instance** takes no idle nap or release decision, waits the longest wake
   timeout (1700 s) and stops plainly, logged `SettingsLevelUnreadable`, as on AWS. A failed read of the router level keeps the last
   record this controller instance read, and the failure is logged the same way. The answers read the levels as the check
-  does, the router's and the organization's (Not released yet: router 0.45.0): a workload's row, its status, an
+  does, the router's and the organization's (router 0.45.0): a workload's row, its status, an
   onboarding and a settings write answer with the last record read when a read fails, the status saying the
   organization's failure in `hibernation.manager.error`, and fail while a level was never read, since an unreadable
   level is not an unset one. Before, a router level that could not be read failed them and an organization's counted as

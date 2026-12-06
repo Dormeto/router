@@ -144,7 +144,7 @@ instant of its `Workload state changed` event, and an event of a nap or a wake a
 The manager keeps the history from these events and fills a lost one from the next check (the same instant names the
 same transition); the router keeps none. Each state change is also logged by the function that wrote it, the controller
 or the waker, as a `StateChanged` line with the event's fields without the tags, then `router` and `region`, with or
-without a manager: the line Google Cloud's router logs, which adds its `project` (Not released yet: router 0.45.0).
+without a manager: the line Google Cloud's router logs, which adds its `project` (router 0.45.0).
 
 **Refusals and reports (router 0.37.0):** a request the controller refuses (a workload Terraform wrote, one not
 configured, a bad name, tags or pause) is an answer, `{ refused: { code, message } }`, for a caller that sends
@@ -173,7 +173,7 @@ TargetGroupBinding), is napped by scaling its owner to 0 through the `scale` sub
 woken by giving back its recorded replicas (at least 1). A KEDA ScaledObject is paused at 0
 (`autoscaling.keda.sh/paused-replicas: "0"`) for the nap and given back its own pause at the wake; an HPA needs nothing
 (it leaves a target at 0 replicas alone). The onboarding refuses a new workload whose ScaledObject has
-`minReplicaCount: 0`, set or left to KEDA's default, as on GKE and in the same words (Not released yet: router 0.45.0).
+`minReplicaCount: 0`, set or left to KEDA's default, as on GKE and in the same words (router 0.45.0).
 The router calls the cluster's API over HTTPS with an EKS token its role
 signs and the certificate authority from `eks:DescribeCluster` (no Kubernetes library in the bundles). The endpoint
 may be public and open to every address (called directly), or private, or public but limited to some addresses, with
@@ -658,20 +658,20 @@ the load balancer's request logs and ignores what the waker ignores: the logs de
 sampled, but an empty log leaves the count to decide. GKE refuses a KEDA `minReplicaCount: 0`. The fixes' acceptance passed on 2026-11-08 in
 `dormeto-dev`, with the image 0.38.0-dev.2 and the CLI built from `main`.
 
-Not released yet: router 0.45.0. A router installed `--with upgrades` (the role `dormetoRouterUpgrade` on its own two
+From router 0.45.0. A router installed `--with upgrades` (the role `dormetoRouterUpgrade` on its own two
 Cloud Run services) upgrades itself to a newer release of Dormeto's image when the manager asks, between two releases
 whose install is the same: [the manager page](docs/scenarios/google-cloud-manager.md#upgrades-from-the-manager).
 
 ```bash
 # Build (podman, linux/amd64) dormeto-router:<version> from gcp/Containerfile; <version> is x.y.z, or a pre-release:
 # x.y.z-dev.<n> for a dev image, x.y.z-rc.<n> for a release candidate (a release's own tag is immutable once pushed)
-./scripts/gcp-image.sh 0.44.0
+./scripts/gcp-image.sh 0.45.0
 # Run the controller's health locally: GET /v1/health -> {"version","project","region"}
-podman run --rm -p 8080:8080 -e DMT_ROLE=controller -e DMT_PROJECT=p -e DMT_REGION=europe-west1 -e DMT_DATABASE=d -e DMT_QUEUE=q dormeto-router:0.44.0
+podman run --rm -p 8080:8080 -e DMT_ROLE=controller -e DMT_PROJECT=p -e DMT_REGION=europe-west1 -e DMT_DATABASE=d -e DMT_QUEUE=q dormeto-router:0.45.0
 # Build and push europe-west1-docker.pkg.dev/dormeto-dev2/dormeto/router:<version> (repository `dormeto`; the named gcloud
 # configuration's own access; no default configuration, no default project; --repository can be repeated, and each
 # pushed image's digest is printed)
-./scripts/gcp-image.sh 0.44.0 --push --configuration dormeto-dev2 --repository europe-west1-docker.pkg.dev/dormeto-dev2/dormeto
+./scripts/gcp-image.sh 0.45.0 --push --configuration dormeto-dev2 --repository europe-west1-docker.pkg.dev/dormeto-dev2/dormeto
 ```
 
 Dormeto publishes the image, public, at `<europe|us|asia>-docker.pkg.dev/dormeto-releases/router/router:<version>` from

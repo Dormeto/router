@@ -130,7 +130,7 @@ annotation and the patched paths' backends. The onboarding dialog gives the snip
 - **AWS Load Balancer Controller and an ALB.** Network Load Balancers and Services of type `LoadBalancer` are not
   supported.
 - **Deployments and StatefulSets only.** DaemonSets, Jobs, bare pods and Argo Rollouts are refused.
-- **A KEDA ScaledObject with `minReplicaCount: 0`** (Not released yet: router 0.45.0) is refused at the preview and at
+- **A KEDA ScaledObject with `minReplicaCount: 0`** (router 0.45.0) is refused at the preview and at
   the onboarding, before anything is changed, because KEDA would scale the owner to zero by itself while the workload
   is awake: "KEDA scales `<owner>` to zero itself (`minReplicaCount: 0`): set it to 1 or more for Dormeto to nap it". An
   unset `minReplicaCount` counts as KEDA's default, 0. Set it to 1 or more, then onboard again. A cluster with no KEDA,

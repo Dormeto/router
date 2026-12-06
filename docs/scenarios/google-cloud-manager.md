@@ -240,7 +240,7 @@ logged, `EndedWindowsRemoved`.
 
 ## Upgrades from the manager
 
-Not released yet: router 0.45.0.
+From router 0.45.0.
 
 A router installed with `dormeto gcp routers install --with upgrades` holds the role `dormetoRouterUpgrade`
 (`run.services.get`, `run.services.update`) on its own two Cloud Run services, and nowhere else. The manager then asks

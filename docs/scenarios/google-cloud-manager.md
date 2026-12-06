@@ -255,6 +255,11 @@ it to upgrade itself: the manager gains no permission in the project.
 - **Two requests at once:** one is taken, the other is refused `upgrade-running`.
 - **What the grant allows beyond this code:** IAM cannot limit which image an update deploys. Whoever takes over the
   controller could deploy another image as the router's service account, which it already runs as.
+- **What the manager does:** it reads `upgrade` in the `router` answer and offers the upgrade only when the router
+  would take it: installed `--with upgrades`, on Dormeto's image, with the access of the manager's release. Otherwise
+  it shows the reason with the `dormeto gcp routers install` command. Its operation sends the action with the
+  release's digests and reads `op: get` every 10 s, for 16 minutes at most. `dormeto gcp routers upgrade` starts that
+  operation from the CLI.
 
 ## Limits
 

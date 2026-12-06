@@ -265,7 +265,7 @@ it to upgrade itself: the manager gains no permission in the project.
   it shows the reason with the `dormeto gcp routers install` command. A router at the release whose last upgrade to it
   failed is offered the upgrade again only while `recorded` is another version: the same version asked again ends it.
   Its operation sends the action with the release's digests and reads `op: get` every 10 s, for 16 minutes at most; a
-  send refused `upgrade-running` is followed as its own, and any other refusal ends the operation with its reason. `dormeto gcp routers upgrade` starts that
+  send refused `upgrade-running` is followed when the router's last upgrade runs to that version, and any other refusal ends the operation with its reason. `dormeto gcp routers upgrade` starts that
   operation from the CLI.
 
 ## Limits

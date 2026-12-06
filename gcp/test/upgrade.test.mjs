@@ -320,3 +320,13 @@ test('info: recorded stays the version before while an upgrade has not ended, an
   const info = await next.upgrades.info();
   assert.deepEqual([info.recorded, info.last.state], ['0.45.0', 'done']);
 });
+
+// A record or a state that cannot be read is no answer: said absent, it would read as a router with nothing to finish, and
+// the manager would drop its mark of an unfinished upgrade (the review, 2026-12-06).
+test('info: an install record or an upgrade state that cannot be read fails the answer, never read as none', async () => {
+  for (const broken of ['install', 'upgrade']) {
+    const s = setup();
+    Object.defineProperty(s, broken, { get() { throw new Error('firestore: 503'); } });
+    await assert.rejects(s.upgrades.info(), /firestore: 503/, broken);
+  }
+});

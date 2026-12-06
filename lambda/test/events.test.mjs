@@ -189,3 +189,12 @@ test('stateChange: the workload, its two states, the instant as ISO, the wake, t
   assert.deepEqual(change, { workloadId: 'a', from: 'WAKING', to: 'FAILED', at: '2026-10-05T12:00:00.000Z', cause: 'wake-failed', by: 'ada', wakeId: 'w1', failure, tags: { team: 'a' } });
   assert.deepEqual(Object.keys(stateChange({ workloadId: 'a', from: null, to: 'AWAKE', at, cause: '', by: undefined, event: {} })), ['workloadId', 'from', 'to', 'at']);
 });
+
+// The line is a log: one that cannot be written (a logger that throws) never fails a state change already stored.
+test('a StateChanged line that cannot be logged leaves the transition and its event as they are', async () => {
+  const calls = [];
+  const store = withTransitionEvents({ transition: async () => ({ state: 'ASLEEP' }), getConfig: async () => null },
+    { stateChanged: async (c) => { calls.push(c.to); } }, { log: { info: () => { throw new Error('log'); }, warn: () => {} }, now: () => 5 });
+  assert.deepEqual(await store.transition('w', { cond: { state: 'NAPPING' }, set: { state: 'ASLEEP' } }), { state: 'ASLEEP' });
+  assert.deepEqual(calls, ['ASLEEP']);
+});

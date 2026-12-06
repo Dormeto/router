@@ -109,7 +109,8 @@ export function withTransitionEvents(store, publisher, { now = Date.now, log = n
       if (next && to) {
         const from = typeof spec.cond?.state === 'string' ? spec.cond.state : null;
         const change = stateChange({ workloadId, from, to, at, wakeId: spec.set.wakeId, cause, by, event });
-        log?.info('StateChanged', { ...change, ...(router ? { router: router.name, region: router.region } : {}) });
+        // A line that cannot be written never fails a state change already stored.
+        try { log?.info('StateChanged', { ...change, ...(router ? { router: router.name, region: router.region } : {}) }); } catch { /* a log */ }
         let timer;
         const slow = new Promise((resolve) => { timer = setTimeout(() => resolve('slow'), budgetMs); });
         try {

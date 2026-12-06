@@ -400,6 +400,23 @@ test('list gives the URL of the first rule with a host condition', async () => {
   assert.equal(workloads[0].url, 'https://asg.example.com/');
 });
 
+test('check leaves the route alone when a nap started after it read the workload (a scheduled nap it asked for itself)', async () => {
+  const s = setup({ run: { state: STATES.AWAKE }, target: 'waker', cfg: TWO_RULES });
+  const warnings = recordWarnings(s);
+  // The nap's worker starts between the check's read of the run and its route repair: NAPPING, the route on the waker.
+  // The second read is the check's own, of this workload (the first is the schedules').
+  const getRun = s.store.getRun;
+  let reads = 0;
+  s.store.getRun = async (...args) => {
+    const run = await getRun.apply(s.store, args);
+    if (++reads === 2) await s.store.transition('demo', { cond: { state: STATES.AWAKE }, set: { state: STATES.NAPPING } });
+    return run;
+  };
+  await s.handler({ action: 'check' });
+  assert.equal(routeOf(s.elbv2, s.cfg), 'waker', 'the nap\'s switch is not undone');
+  assert.deepEqual(warnings.filter(([e]) => e === 'RouteRepaired'), []);
+});
+
 test('check repairs one rule switched back by hand while the workload sleeps, and reports which', async () => {
   const s = setup({ run: { state: STATES.ASLEEP }, instance: 'stopped', target: 'waker', cfg: TWO_RULES });
   const warnings = recordWarnings(s);

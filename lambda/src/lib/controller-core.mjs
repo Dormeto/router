@@ -629,7 +629,10 @@ export function createController({
       }
       // Every instrumented rule (a rule switched back alone, a mixed route, is repaired too); asleep or failed, the
       // backend does not serve, so the issues do not hold the instrumented rules back from the waker.
-      const repaired = await routeTo(cfg, expected, { found, allowIssues: expected === 'waker', wait: false });
+      // A nap or a wake that started since this check read the run (a scheduled nap it asked for itself, a visitor's
+      // wake) owns the route: writing the state read before it would undo its switch. The next check repairs what is left.
+      const moved = (switching || kubeRouted(cfg)) && (await store.getRun(workloadId))?.state !== run.state;
+      const repaired = moved ? [] : await routeTo(cfg, expected, { found, allowIssues: expected === 'waker', wait: false });
       if (repaired.length) log.warn('RouteRepaired', { workloadId, route: expected, rules: repaired });
     }
 

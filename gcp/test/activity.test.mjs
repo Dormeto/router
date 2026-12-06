@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { activityOf, eventOfRequest } from '../src/activity.mjs';
+import { activityOf, eventOfRequest, lastActivityAt } from '../src/activity.mjs';
 import { createLogs } from '../src/logs.mjs';
 import { clientIp } from '../../lambda/src/lib/http.mjs';
 
@@ -50,6 +50,20 @@ test('the requests left are counted, each', () => {
   ];
   assert.equal(activityOf(requests, { lists: LISTS, rules: [] }), 2);
   assert.equal(activityOf([], { lists: LISTS, rules: [] }), 0);
+});
+
+// The status's last request (actions.mjs): of those the waker would not ignore, as they alone keep the workload awake.
+test('lastActivityAt: when the last request that is activity came, whatever their order; null when none is, or none is dated', () => {
+  const at = (minute) => Date.UTC(2026, 10, 7, 10, minute);
+  const requests = [
+    { ...request('/shop'), at: at(4) }, { ...request('/'), at: at(2) }, { ...request('/.env'), at: at(9) }, { ...request('/', { userAgent: BOT }), at: at(8) },
+    { ...request('/', { remoteIp: '198.51.100.4' }), at: at(7) }, { ...request('/cart'), at: null },
+  ];
+  assert.equal(lastActivityAt(requests, { lists: LISTS, rules: [] }), at(4));
+  assert.equal(lastActivityAt(requests, { lists: [], rules: [] }), at(7));
+  assert.equal(lastActivityAt([{ ...request('/.env'), at: at(9) }], { lists: LISTS, rules: [] }), null);
+  assert.equal(lastActivityAt([request('/'), { ...request('/'), at: null }], { lists: LISTS, rules: [] }), null);
+  assert.equal(lastActivityAt([], { lists: LISTS, rules: [] }), null);
 });
 
 // A deferred source is browser mode for it: its visitor's browser wakes the workload through the page's probe.

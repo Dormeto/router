@@ -200,9 +200,12 @@ function setup({
     urlmaps,
     regionalUrlmaps,
     monitoring: {
-      requestCount: async (query) => {
+      // `world.requests`: the count, or (query) → the count; `world.lastPointAt`: the end of its last point with a request, none dated
+      // without it.
+      requests: async (query) => {
         world.metricReads.push(query);
-        return typeof world.requests === 'function' ? world.requests(query) : world.requests;
+        const count = await (typeof world.requests === 'function' ? world.requests(query) : world.requests);
+        return { count, lastAt: count > 0 ? world.lastPointAt ?? null : null };
       },
     },
     ...(logs === undefined ? {} : {
@@ -4183,6 +4186,62 @@ test('what the idle check read that cannot be written: logged, and the nap asked
   t.store.setIdleReads = async () => { throw new Error('Firestore down'); };
   assert.equal((await t.controller.check())[0].nap, 'requested');
   assert.match(t.logged('IdleReadsNotRecorded')[0].error, /Firestore down/);
+});
+
+// The status's last request and nap estimate (actions.mjs) read what the check kept: no read of their own.
+test('the idle check keeps the last request it counted on the run: the end of Monitoring\'s last point with a request, when it is later', async () => {
+  const lastPointAt = START - 4 * MINUTE;
+  const t = setup({ run: AWAKE_LONG, vms: RUNNING, requests: 5 });
+  t.world.lastPointAt = lastPointAt;
+  assert.deepEqual(await t.controller.check(), [{ workloadId: 'demo', state: STATES.AWAKE }]);
+  assert.deepEqual([t.run().lastRequestAt, t.run().idleReads], [lastPointAt, 'request count']);
+  const written = [];
+  const { setLastRequest } = t.store;
+  t.store.setLastRequest = (...args) => {
+    written.push(args);
+    return setLastRequest(...args);
+  };
+  // The same point read again, then an earlier one: nothing written. A later one is.
+  t.clock.advance(5 * MINUTE);
+  await t.controller.check();
+  t.world.lastPointAt = lastPointAt - MINUTE;
+  t.clock.advance(5 * MINUTE);
+  await t.controller.check();
+  assert.deepEqual(written, []);
+  t.world.lastPointAt = lastPointAt + 9 * MINUTE;
+  t.clock.advance(5 * MINUTE);
+  await t.controller.check();
+  assert.deepEqual(written, [['demo', lastPointAt + 9 * MINUTE]]);
+  // No request counted: the one kept stays, and the nap is asked.
+  t.world.requests = 0;
+  t.clock.advance(20 * MINUTE);
+  assert.equal((await t.controller.check())[0].nap, 'requested');
+  assert.equal(t.run().lastRequestAt, lastPointAt + 9 * MINUTE);
+});
+
+test('the idle check keeps when the last request of the logs that is activity came; scanners\' leave none', async () => {
+  const at = START - 6 * MINUTE;
+  const logs = [{ ...entry('/'), at: at - 3 * MINUTE }, { ...entry('/shop'), at }, { ...entry('/.env'), at: START - MINUTE }];
+  const t = setup({ run: AWAKE_LONG, vms: RUNNING, requests: 0, logConfig: EVERY_REQUEST, logs });
+  assert.deepEqual(await t.controller.check(), [{ workloadId: 'demo', state: STATES.AWAKE }]);
+  assert.deepEqual([t.run().lastRequestAt, t.run().idleReads], [at, 'request logs']);
+  const scanned = setup({ run: AWAKE_LONG, vms: RUNNING, requests: 0, logConfig: EVERY_REQUEST, logs: SCANNERS.map((request) => ({ ...request, at: START - MINUTE })) });
+  assert.equal((await scanned.controller.check())[0].nap, 'requested');
+  assert.equal('lastRequestAt' in scanned.run(), false);
+  // Through the real reader (logs.mjs): the entry's timestamp.
+  const real = setup({ run: AWAKE_LONG, vms: RUNNING, requests: 0, logConfig: EVERY_REQUEST, logs: [] });
+  realLogs(real, () => ({ entries: [{ ...logEntryOf(entry('/')), timestamp: new Date(at).toISOString() }, { ...logEntryOf(SCANNERS[0]), timestamp: new Date(at + MINUTE).toISOString() }] }));
+  await real.controller.check();
+  assert.equal(real.run().lastRequestAt, at);
+});
+
+test('the last request that cannot be written: logged, and the check goes on', async () => {
+  const t = setup({ run: AWAKE_LONG, vms: RUNNING, requests: 5 });
+  t.world.lastPointAt = START - MINUTE;
+  t.store.setLastRequest = async () => { throw new Error('Firestore down'); };
+  assert.deepEqual(await t.controller.check(), [{ workloadId: 'demo', state: STATES.AWAKE }]);
+  assert.match(t.logged('LastRequestNotRecorded')[0].error, /Firestore down/);
+  assert.equal(t.run().idleReads, 'request count');
 });
 
 test('request logs: an address of a list the waker ignores is no activity, the lists read as the waker holds them', async () => {

@@ -55,8 +55,19 @@ service: the manager calls it with an ID token of its command service account, w
 - **The AWS actions it answers:** `router`, `list`, `status`, `request-nap`, `force-wake`, `pause`, `resume`, `rename`,
   `tag`, `settings`, `waiting-page`, `schedule`, `clear-schedule`, `preview`, `onboard`, `offboard` and `report`. The rows of
   `list` carry AWS's row keys, and `status` AWS's status keys: what AWS's status reads live and Google Cloud does not
-  (the last request, the load balancer's rules, the targets) keeps its key, empty. A Google Cloud row names its backend
-  service where AWS's names its target group.
+  (the load balancer's rules, the targets) keeps its key, empty, as the manager's dashboard reads them. A Google Cloud
+  row names its backend service where AWS's names its target group.
+- **`status`: the last request and the nap estimate.** Not released yet: router 0.46.0. An HTTP workload's
+  `lastRequestAt` and `nap` are AWS's (`nap`: `{ "eligibleAt", "latestAt", "inSeconds" }`), filled from what the idle
+  check kept on the run, with no read of the status's own; before, both were null. `lastRequestAt` is when the last
+  request a check counted came (in the request logs, the time of the last one the waker would not ignore; else the end
+  of the count's last one-minute point with a request), while it is in the window the check reads (the idle window and
+  the metric's 210 s before it), and null otherwise, as AWS's is without a request in its idle window. `nap.eligibleAt`
+  is the later of the wake and that request, plus the workload's idle window and the 210 s (up to a minute early when
+  the check reads the logs, which it reads a minute further back); `latestAt` is one check (5 minutes) later; `nap` is
+  null unless the workload is awake, and while a pause holds it. The check reads no request before a workload has been
+  awake for its idle window and the 210 s: until its first read after a wake, `lastRequestAt` is null and the estimate
+  counts from the wake alone, so it is the earliest the nap can be. After that, both are as old as the last check.
 - **The Google Cloud one:** `manager-settings` (below). The journal is no action's answer: the router reports it (below), and `{ "action": "events" }` is refused as any action the router does not serve (`unsupported` with `refusals`, else a 400 `unknown-action`).
 - **`router`** answers AWS's keys and `report`, where the router's reports stand (below); `GET /v1/health` answers it too,
   beside the version, for `dormeto gcp routers show`.

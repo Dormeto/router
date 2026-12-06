@@ -15,8 +15,16 @@ export function eventOfRequest({ method, path, userAgent, remoteIp }) {
 }
 
 // The requests `classify` would not ignore. `lists`: the router's lists as the waker's cache holds them; `rules`: no-wake rules.
-export function activityOf(requests, { lists = [], rules = [] } = {}) {
-  return requests.filter((request) => classify(eventOfRequest(request), rules, { lists }).kind !== 'no-wake').length;
+const active = (requests, { lists = [], rules = [] } = {}) => requests.filter((request) => classify(eventOfRequest(request), rules, { lists }).kind !== 'no-wake');
+
+// How many of them there are.
+export function activityOf(requests, options) {
+  return active(requests, options).length;
+}
+
+// When the last of them came (`at`, ms, as logs.mjs dates each), whatever their order: null when none is activity, or none is dated.
+export function lastActivityAt(requests, options) {
+  return active(requests, options).reduce((last, { at }) => (typeof at === 'number' && at > (last ?? 0) ? at : last), null);
 }
 
 // A workload's no-wake rules as the waker gets them (lambda/src/lib/waker-core.mjs): every level of the resolved configuration's

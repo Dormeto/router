@@ -78,7 +78,7 @@ test('requests: a regional or internal load balancer with no region reads nothin
   }
 });
 
-test('requests: each entry as the method, the URL, its path as received, the user agent and the client\'s address', async () => {
+test('requests: each entry as the method, the URL, its path as received, the user agent, the client\'s address and when it came (ms; null without a timestamp)', async () => {
   const { reader } = setup([{
     entries: [
       entry('https://demo.example.com/.env?x=1', { userAgent: 'curl/8.4.0', remoteIp: '198.51.100.4' }),
@@ -87,11 +87,12 @@ test('requests: each entry as the method, the URL, its path as received, the use
       { httpRequest: { requestMethod: 'GET', requestUrl: 'https://demo.example.com/shop/cart' } },
     ],
   }]);
+  const at = Date.UTC(2026, 10, 7, 10, 5);
   assert.deepEqual(await read(reader), [
-    { method: 'GET', url: 'https://demo.example.com/.env?x=1', path: '/.env', userAgent: 'curl/8.4.0', remoteIp: '198.51.100.4' },
-    { method: 'HEAD', url: 'http://34.120.1.2', path: '/', userAgent: 'Mozilla/5.0', remoteIp: '203.0.113.7' },
-    { method: 'GET', url: 'https://demo.example.com/a/../wp-login.php', path: '/a/../wp-login.php', userAgent: 'Mozilla/5.0', remoteIp: '203.0.113.7' },
-    { method: 'GET', url: 'https://demo.example.com/shop/cart', path: '/shop/cart', userAgent: undefined, remoteIp: undefined },
+    { method: 'GET', url: 'https://demo.example.com/.env?x=1', path: '/.env', userAgent: 'curl/8.4.0', remoteIp: '198.51.100.4', at },
+    { method: 'HEAD', url: 'http://34.120.1.2', path: '/', userAgent: 'Mozilla/5.0', remoteIp: '203.0.113.7', at },
+    { method: 'GET', url: 'https://demo.example.com/a/../wp-login.php', path: '/a/../wp-login.php', userAgent: 'Mozilla/5.0', remoteIp: '203.0.113.7', at },
+    { method: 'GET', url: 'https://demo.example.com/shop/cart', path: '/shop/cart', userAgent: undefined, remoteIp: undefined, at: null },
   ]);
 });
 

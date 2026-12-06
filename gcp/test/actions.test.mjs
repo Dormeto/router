@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { STATES } from '../../lambda/src/lib/state.mjs';
+import { napEstimate } from '../../lambda/src/lib/status.mjs';
 import { createActions } from '../src/actions.mjs';
 import { createControllerApi } from '../src/controller.mjs';
 import { createFirestoreStore } from '../src/firestore.mjs';
@@ -14,6 +15,7 @@ import { GKE_INPUT, INPUT, REGION, WAKER, ZONE, onGke, setup, virtualClock } fro
 
 const iso = (ms) => new Date(ms).toISOString();
 const DAY = 86_400_000;
+const MINUTE = 60_000;
 const SCHEDULE = { timeZone: 'europe/paris', windows: [{ kind: 'nap', days: ['sat', 'sun'], start: '20:00', end: '08:00' }], maxNapDays: 7 };
 const CUSTOM_REFUSED = 'custom pages are off on this router: an administrator turns them on with dormeto gcp routers install --custom-pages';
 const PAGE_HTML = '<!doctype html><p data-dormeto="status"></p>';
@@ -178,6 +180,77 @@ test('status: AWS\'s status keys, the Google Cloud resources instead of the targ
   assert.deepEqual(pick(body, ['drift', 'lastRequestAt', 'nap', 'route', 'rules', 'issues', 'discovery', 'instances', 'ignoredTargets', 'recommendations', 'targets', 'fallbacks', 'ipLists']), {
     drift: [], lastRequestAt: null, nap: null, route: null, rules: [], issues: [], discovery: null, instances: [], ignoredTargets: [], recommendations: [], targets: [], fallbacks: [], ipLists: [],
   });
+});
+
+// The review's R19 (vision docs/backlog.md, "Google Cloud: a workload's nap estimate and last request"): from what the idle check kept
+// on the run (`lastRequestAt`, controller-core.mjs), with no read of the status's own. The check reads the idle window and the
+// metric's 210 s before it, so the estimate is AWS's (lambda/src/lib/status.mjs's napEstimate) that much later.
+test('status: the last request the idle check counted, and the nap estimate in AWS\'s shape: the later of it and the wake, the idle window and the metric\'s 210 s after', async () => {
+  const { call, act, store, clock } = world();
+  await call('POST', '/v1/workloads', INPUT);
+  const run = store.runs.get('demo');
+  const now = clock.now();
+  const status = async () => (await act({ action: 'status', workloadId: 'demo' })).body;
+  const estimate = (from, inSeconds) => ({ eligibleAt: iso(from + 15 * MINUTE + 210_000), latestAt: iso(from + 15 * MINUTE + 210_000 + 5 * MINUTE), inSeconds });
+  // Awake for an hour and no request counted: due at the next check.
+  Object.assign(run, { state: STATES.AWAKE, awakeSince: now - 60 * MINUTE });
+  const idle = await status();
+  assert.equal(idle.settings.idleMinutes, 15);
+  assert.deepEqual([idle.lastRequestAt, idle.nap], [null, estimate(now - 60 * MINUTE, 0)]);
+  // A request counted 4 minutes ago: 14 minutes 30 s to go.
+  run.lastRequestAt = now - 4 * MINUTE;
+  const busy = await status();
+  assert.deepEqual([busy.lastRequestAt, busy.nap], [iso(now - 4 * MINUTE), estimate(now - 4 * MINUTE, 14 * 60 + 30)]);
+  // AWS's own estimate, its keys in its order, the metric's delay added.
+  const aws = napEstimate({ cfg: { idleMinutes: 15 }, run: { state: STATES.AWAKE, awakeSince: now - 60 * MINUTE }, lastRequest: now - 4 * MINUTE, now, lagMs: 210_000 });
+  assert.deepEqual(Object.keys(busy.nap), Object.keys(aws));
+  assert.deepEqual(busy.nap, { eligibleAt: iso(aws.eligibleAt), latestAt: iso(aws.latestAt), inSeconds: aws.inSeconds });
+  // Woken since that request: its wake counts.
+  run.awakeSince = now - MINUTE;
+  const woken = await status();
+  assert.deepEqual([woken.lastRequestAt, woken.nap], [iso(now - 4 * MINUTE), estimate(now - MINUTE, 17 * 60 + 30)]);
+});
+
+test('status: a last request before the window the idle check reads is none, as AWS\'s; no estimate while paused or not awake', async () => {
+  const { call, act, store, clock } = world();
+  await call('POST', '/v1/workloads', INPUT);
+  const run = store.runs.get('demo');
+  const now = clock.now();
+  const status = async () => (await act({ action: 'status', workloadId: 'demo' })).body;
+  const window = 15 * MINUTE + 210_000;
+  // The last second of the window, then the first before it.
+  Object.assign(run, { state: STATES.AWAKE, awakeSince: now - 60 * MINUTE, lastRequestAt: now - window + 1000 });
+  const inside = await status();
+  assert.deepEqual([inside.lastRequestAt, inside.nap.inSeconds], [iso(now - window + 1000), 1]);
+  run.lastRequestAt = now - window;
+  const before = await status();
+  assert.deepEqual([before.lastRequestAt, before.nap.inSeconds, before.nap.eligibleAt], [null, 0, iso(now - 60 * MINUTE + window)]);
+  // Asleep, napping, waking or failed: no estimate, and the last request while it is in the window.
+  run.lastRequestAt = now - 4 * MINUTE;
+  for (const state of [STATES.ASLEEP, STATES.NAPPING, STATES.WAKING, STATES.FAILED]) {
+    run.state = state;
+    const { lastRequestAt, nap } = await status();
+    assert.deepEqual([lastRequestAt, nap], [iso(now - 4 * MINUTE), null], state);
+  }
+  // Paused, by its own pause or the router's: never napped, no estimate.
+  run.state = STATES.AWAKE;
+  await act({ action: 'pause', workloadId: 'demo', reason: 'deploy', by: 'ops' });
+  assert.deepEqual(pick(await status(), ['lastRequestAt', 'nap']), { lastRequestAt: iso(now - 4 * MINUTE), nap: null });
+  await act({ action: 'resume', workloadId: 'demo', by: 'ops' });
+  assert.equal((await status()).nap.inSeconds, 14 * 60 + 30);
+  await act({ action: 'pause', reason: 'maintenance', by: 'adm' });
+  assert.equal((await status()).nap, null);
+});
+
+test('status: the estimate counts the workload\'s resolved idle window, the router\'s level when it has none of its own', async () => {
+  const { call, act, store, clock } = world();
+  await call('POST', '/v1/workloads', INPUT);
+  await act({ action: 'settings', settings: { defaults: { idleMinutes: 30 } }, by: 'ana' });
+  const now = clock.now();
+  Object.assign(store.runs.get('demo'), { state: STATES.AWAKE, awakeSince: now - 60 * MINUTE, lastRequestAt: now - 20 * MINUTE });
+  const { body } = await act({ action: 'status', workloadId: 'demo' });
+  assert.deepEqual([body.settings.idleMinutes, body.settingsFrom.idleMinutes], [30, 'router']);
+  assert.deepEqual([body.lastRequestAt, body.nap.eligibleAt, body.nap.inSeconds], [iso(now - 20 * MINUTE), iso(now + 10 * MINUTE + 210_000), 10 * 60 + 210]);
 });
 
 test('status: each backend in AWS\'s kinds, a database a companion', async () => {

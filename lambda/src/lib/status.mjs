@@ -33,9 +33,12 @@ export function standaloneNapEstimate({ signals, window, run, now }) {
   return { eligibleAt, latestAt: eligibleAt + CHECK_PERIOD_MS, inSeconds: Math.max(0, Math.ceil((eligibleAt - now) / 1000)) };
 }
 
-export function napEstimate({ cfg, run, lastRequest, now }) {
+// An HTTP workload's nap estimate, both clouds': the first check that can find it idle, its idle window after the later of its wake
+// and its last request, and the check after it; null unless awake. `lagMs`: how far before the idle window the check reads (Google
+// Cloud's metric delay, gcp/src/controller-core.mjs; none on AWS).
+export function napEstimate({ cfg, run, lastRequest, now, lagMs = 0 }) {
   if (run.state !== STATES.AWAKE) return null;
-  const eligibleAt = Math.max(run.awakeSince ?? 0, lastRequest ?? 0) + cfg.idleMinutes * 60_000;
+  const eligibleAt = Math.max(run.awakeSince ?? 0, lastRequest ?? 0) + cfg.idleMinutes * 60_000 + lagMs;
   return { eligibleAt, latestAt: eligibleAt + CHECK_PERIOD_MS, inSeconds: Math.max(0, Math.ceil((eligibleAt - now) / 1000)) };
 }
 

@@ -11,8 +11,9 @@
 // goes through /v1/tasks.
 //
 // The manager's wake, nap and pause say who asked (`by`) and, as AWS's, the cause `manager`, in their events. What AWS's status reads
-// live and the Google Cloud router does not (CloudWatch's last request, the load balancer's rules and targets, the backends' status,
-// the instances' hibernation) keeps its key, empty, as routerInfo keeps the Lambda figures. AWS's onboarder's three (`preview`,
+// live and the Google Cloud router does not (the load balancer's rules and targets, the backends' status, the instances' hibernation)
+// keeps its key, empty, as routerInfo keeps the Lambda figures: the manager's dashboard reads them. Its last request and nap estimate
+// are filled from what the idle check kept on the run (controller-core.mjs's requestView). AWS's onboarder's three (`preview`,
 // `onboard`, `offboard`) answer in its shapes (lambda/src/lib/onboarding.mjs), the Google Cloud resources for its target groups and
 // steps for what the Google Cloud onboarding changed, the REST answers' fields beside them; the REST routes keep their own answers for
 // the CLI. One action is Google Cloud's: `manager-settings`, the organization's level (§5.5). The journal is no action's answer: the router
@@ -21,7 +22,7 @@ import { k8sId } from '../../lambda/src/lib/kubernetes.mjs';
 import { describeStoredLists } from '../../lambda/src/lib/list-cache.mjs';
 import { listRouter, readPauses, rowPauses } from '../../lambda/src/lib/manager-actions.mjs';
 import { STATS_DAYS, after } from '../../lambda/src/lib/summary.mjs';
-import { CHECK_SCHEDULE, PauseRefused } from './controller-core.mjs';
+import { CHECK_SCHEDULE, PauseRefused, requestView } from './controller-core.mjs';
 import { isPods } from './gke.mjs';
 import { maintenanceDueOf, Refusal, standaloneRefusal } from './onboarding.mjs';
 import { CUSTOM_PAGES_REFUSED } from './pages.mjs';
@@ -169,7 +170,8 @@ export function createActions({ controller, onboarding, store, router, lists = [
   // AWS's six keys (status.mjs): the wake mode is the status's own field, at the top.
   const statusSettings = ({ wakeMode, ...six }) => six;
 
-  // AWS's status (status.mjs, then the schedule's view): the REST Workload's fields, the row's, and AWS's status keys.
+  // AWS's status (status.mjs, then the schedule's view): the REST Workload's fields, the row's, and AWS's status keys. Its last
+  // request and nap estimate on its resolved idle window, none while paused.
   async function status({ workloadId }) {
     const cfg = await onboarding.find(workloadId);
     if (cfg.kind === 'standalone') return standaloneStatus(cfg);
@@ -193,8 +195,7 @@ export function createActions({ controller, onboarding, store, router, lists = [
       drift: [],
       fallbacks: row.fallbacks ?? [],
       holders: run?.holders ?? 0,
-      lastRequestAt: null,
-      nap: null,
+      ...requestView({ run, idleMinutes: shown.settings.idleMinutes, paused: pauses.length > 0, now: now() }),
       route: null,
       rules: [],
       issues: [],

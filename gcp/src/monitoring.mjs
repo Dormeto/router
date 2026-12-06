@@ -20,7 +20,7 @@ const METRICS = {
 };
 
 export const CALLS = {
-  requestCount: ['monitoring.timeSeries.list'],
+  requests: ['monitoring.timeSeries.list'],
 };
 
 function filterOf(backendService, lb) {
@@ -32,11 +32,13 @@ function filterOf(backendService, lb) {
 }
 
 export function createMonitoring({ google, project }) {
-  // The requests the backend service's series count over [from, to] (ms), through any URL map: the sum of its points. `lb`:
-  // the workload's load balancer, absent for a global one.
-  async function requestCount({ backendService, lb, from, to }) {
+  // The requests the backend service's series count over [from, to] (ms), through any URL map: `count`, the sum of its points, and
+  // `lastAt`, the end (ms) of the last point that counts one, as AWS reads its last request (lambda/src/lib/metrics.mjs); null when
+  // none does, or none says its time. `lb`: the workload's load balancer, absent for a global one.
+  async function requests({ backendService, lb, from, to }) {
     const filter = filterOf(backendService, lb);
     let total = 0;
+    let lastAt = null;
     let page = '';
     do {
       const query = new URLSearchParams({
@@ -47,12 +49,17 @@ export function createMonitoring({ google, project }) {
       });
       const answer = await google.request('GET', `${MONITORING}/projects/${project}/timeSeries?${query}`);
       for (const series of answer.timeSeries ?? []) {
-        for (const { value } of series.points ?? []) total += Number(value.int64Value ?? value.doubleValue ?? 0);
+        for (const { value, interval } of series.points ?? []) {
+          const counted = Number(value.int64Value ?? value.doubleValue ?? 0);
+          total += counted;
+          const end = Date.parse(interval?.endTime);
+          if (counted > 0 && end > (lastAt ?? 0)) lastAt = end;
+        }
       }
       page = answer.nextPageToken ?? '';
     } while (page);
-    return total;
+    return { count: total, lastAt };
   }
 
-  return { requestCount };
+  return { requests };
 }

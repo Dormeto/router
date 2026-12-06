@@ -709,7 +709,18 @@ test('the manager page says which pauses the check summary holds, which keys the
   assert.doesNotMatch(page, /the active pauses/);
   assert.match(page, /the router's own pauses \(a workload's are in its row\)/);
   // actions.mjs: list's rows are AWS's rows (rows.mjs), status AWS's status keys, the live ones empty.
-  assert.match(page, /The rows of list carry AWS's row keys, and status AWS's status keys: what AWS's status reads live and Google Cloud does not \(the last request, the load balancer's rules, the targets\) keeps its key, empty/);
+  assert.match(page, /The rows of list carry AWS's row keys, and status AWS's status keys: what AWS's status reads live and Google Cloud does not \(the load balancer's rules, the targets\) keeps its key, empty, as the manager's dashboard reads them/);
+});
+
+// The review's R19: controller-core.mjs's requestView, from what the check keeps on the run (recordLastRequest).
+test('the manager page says where the status\'s last request and nap estimate come from, when they are null and how old they are', () => {
+  const page = flat(read(MANAGER));
+  assert.match(CORE_SRC, /const METRIC_DELAY_MS = 210_000;/);
+  assert.match(CORE_SRC, /napEstimate\(\{ cfg: \{ idleMinutes \}, run, lastRequest, now, lagMs: METRIC_DELAY_MS \}\)/);
+  assert.match(page, /An HTTP workload's lastRequestAt and nap are AWS's \(nap: \{ "eligibleAt", "latestAt", "inSeconds" \}\), filled from what the idle check kept on the run, with no read of the status's own/);
+  assert.match(page, /lastRequestAt is when the last request a check counted came \(in the request logs, the time of the last one the waker would not ignore; else the end of the count's last one-minute point with a request\), while it is in the window the check reads \(the idle window and the metric's 210 s before it\), and null otherwise, as AWS's is without a request in its idle window/);
+  assert.match(page, /nap\.eligibleAt is the later of the wake and that request, plus the workload's idle window and the 210 s \(up to a minute early when the check reads the logs, which it reads a minute further back\); latestAt is one check \(5 minutes\) later; nap is null unless the workload is awake, and while a pause holds it/);
+  assert.match(page, /until its first read after a wake, lastRequestAt is null and the estimate counts from the wake alone, so it is the earliest the nap can be/);
 });
 
 // B1 (vision docs/specs/2026-11-12-cloud-duplication-design.md, §4): the check's cursor, written after its loop and in its summary.

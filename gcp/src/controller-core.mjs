@@ -51,7 +51,9 @@
 // The idle check's activity (vision docs/specs/2026-11-07-google-cloud-fixes-design.md, section 5, amended by M2): on a backend
 // service that logs every request, the requests the waker would not ignore decide alone, read in the router's log view (`logs`,
 // absent without DMT_LOG_VIEW); otherwise, and when they cannot be read or are empty, Monitoring's request count. The run says what
-// the last check that read log entries, or counted any request, read (`idleReads`).
+// the last check that read log entries, or counted any request, read (`idleReads`), and when the last request a check counted came
+// (`lastRequestAt`, ms: its time in the logs, or the end of the count's last point with a request, as AWS reads CloudWatch's), which
+// the status's last request and nap estimate read (requestView).
 import { randomUUID } from 'node:crypto';
 import { beginWake as beginAskedWake, pendingWake as setPendingWake } from '../../lambda/src/lib/asked-wake.mjs';
 import { retryCapacity } from '../../lambda/src/lib/capacity.mjs';
@@ -74,11 +76,11 @@ import {
 } from '../../lambda/src/lib/standalone-check.mjs';
 import { addWarning } from '../../lambda/src/lib/health.mjs';
 import { idleWindow } from '../../lambda/src/lib/activity.mjs';
-import { signalsView, standaloneNapEstimate } from '../../lambda/src/lib/status.mjs';
+import { napEstimate, signalsView, standaloneNapEstimate } from '../../lambda/src/lib/status.mjs';
 import { createCount } from '../../lambda/src/lib/summary.mjs';
 import { withWake } from '../../lambda/src/lib/page-settings.mjs';
 import { createWakeWatch } from '../../lambda/src/lib/wake-watch.mjs';
-import { activityOf, createNoWakeRules } from './activity.mjs';
+import { activityOf, createNoWakeRules, lastActivityAt } from './activity.mjs';
 import { COMPANION_GONE, companionGone, companionLost, isCompanion, startDatabase, statusOf, stopDatabase } from './cloudsql.mjs';
 import {
   giveBackOwner, isPods, ownerAsVm, ownerChanged, ownerRecord, ownerText, podsUnhealthy, recordOf, sleepOwner, wakeOwner, watchRecord,
@@ -179,6 +181,22 @@ const nothingChanged = (err) => err?.code >= 400 && err.code < 500;
 const typeRefusal = (err) => (err?.code === 403 ? failureError('permission', SET_TYPE_REFUSED) : err);
 
 const iso = (ms) => new Date(ms).toISOString();
+
+// An HTTP workload's last request and nap estimate as its status shows them, in AWS's shape (lambda/src/lib/status.mjs), from what
+// the idle check kept on the run: no read of their own. `lastRequestAt`: the last request a check counted, while it is in the window
+// the check reads now (the idle window and the metric's delay before it), null otherwise, as AWS's is without a request in its
+// window. `nap`: AWS's estimate, the metric's delay later, since the check reads that much further back (and the logs a minute
+// more, which the estimate leaves out); null unless awake, and while paused. Until the first check that reads after a wake (its
+// idle window and the delay), the wake alone counts: the estimate is then the earliest the nap can be.
+export function requestView({ run, idleMinutes, paused = false, now }) {
+  const from = now - idleMinutes * 60_000 - METRIC_DELAY_MS;
+  const lastRequest = (run?.lastRequestAt ?? 0) > from ? run.lastRequestAt : null;
+  const nap = paused || !run ? null : napEstimate({ cfg: { idleMinutes }, run, lastRequest, now, lagMs: METRIC_DELAY_MS });
+  return {
+    lastRequestAt: lastRequest === null ? null : iso(lastRequest),
+    nap: nap && { eligibleAt: iso(nap.eligibleAt), latestAt: iso(nap.latestAt), inSeconds: nap.inSeconds },
+  };
+}
 // The heartbeat's timer: Node's, which holds no process open. The answer stops it.
 const repeat = (ms, fn) => {
   const timer = setInterval(fn, ms);
@@ -461,18 +479,22 @@ export function createController({
   // without logs, when they cannot be read, and when they are empty, so that a log lost upstream (a _Default sink's exclusion, the first
   // minutes of regional logging) naps no busy workload, said in `LogsEmpty`. A log lost only in part is not caught: an exclusion that
   // keeps a sample, one added during the window, or a long ingestion delay leaves entries, and they decide. `reads`: null when that
-  // count is none, idle whichever is read.
+  // count is none, idle whichever is read. `lastAt`: when (ms) the last request counted as activity came, the logs' entry or the end
+  // of the count's last point with a request; null when there is none, or it is not dated.
   async function activityBetween(cfg, from, to) {
     const { workloadId, backendService } = cfg;
     const requests = await loggedRequests(cfg, from, to);
-    if (requests?.length) return { activity: activityOf(requests, { lists: listCache ? await listCache.get() : [], rules: noWakeRules(cfg) }), reads: READS.logs };
-    const count = await monitoring.requestCount({ backendService, ...(cfg.lb ? { lb: cfg.lb } : {}), from, to });
+    if (requests?.length) {
+      const waker = { lists: listCache ? await listCache.get() : [], rules: noWakeRules(cfg) };
+      return { activity: activityOf(requests, waker), reads: READS.logs, lastAt: lastActivityAt(requests, waker) };
+    }
+    const { count, lastAt } = await monitoring.requests({ backendService, ...(cfg.lb ? { lb: cfg.lb } : {}), from, to });
     const said = logsEmptySaid.get(workloadId);
     if (requests && count > 0 && (said === undefined || now() - said >= LOGS_EMPTY_EVERY_MS)) {
       logsEmptySaid.set(workloadId, now());
       log.warn('LogsEmpty', { workloadId, backendService, count });
     }
-    return { activity: count, reads: count < 1 ? null : READS.count };
+    return { activity: count, reads: count < 1 ? null : READS.count, lastAt };
   }
 
   // What the idle check read, on the run when it changes: a write that fails is said, and the check goes on.
@@ -482,6 +504,17 @@ export function createController({
       await store.setIdleReads(workloadId, reads);
     } catch (err) {
       log.warn('IdleReadsNotRecorded', { workloadId, error: err.message });
+    }
+  }
+
+  // The last request the idle check counted, on the run when it is later than the one kept, for the status (requestView): a write
+  // that fails is said, and the check goes on.
+  async function recordLastRequest(workloadId, run, lastAt) {
+    if (lastAt === null || lastAt <= (run.lastRequestAt ?? 0)) return;
+    try {
+      await store.setLastRequest(workloadId, lastAt);
+    } catch (err) {
+      log.warn('LastRequestNotRecorded', { workloadId, error: err.message });
     }
   }
 
@@ -1760,8 +1793,9 @@ export function createController({
     if (kept) return { state: run.state, ...kept };
     const from = t - idleMs - METRIC_DELAY_MS;
     if ((run.awakeSince ?? 0) > from) return { state: run.state };
-    const { activity, reads } = await activityBetween(cfg, from, t);
+    const { activity, reads, lastAt } = await activityBetween(cfg, from, t);
     await recordReads(workloadId, run, reads);
+    await recordLastRequest(workloadId, run, lastAt);
     if (activity > 0) return { state: run.state };
     // Its place among the naps in flight, taken before its task is asked: two workloads checked at once cannot both take the last
     // one. Given back when the task is refused.

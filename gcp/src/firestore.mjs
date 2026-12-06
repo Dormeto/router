@@ -626,6 +626,12 @@ export function createFirestoreStore({ google, project, database, region = datab
       return (await modifyRun(workloadId, (run) => (run.idleReads === reads ? null : { set: { idleReads: reads } }))) !== null;
     },
 
+    // The last request the idle check counted (controller-core.mjs, ms), written apart from the transitions when it is later than the
+    // one kept. On an existing run only.
+    async setLastRequest(workloadId, at) {
+      return (await modifyRun(workloadId, (run) => ((run.lastRequestAt ?? 0) >= at ? null : { set: { lastRequestAt: at } }))) !== null;
+    },
+
     async setPendingWake(workloadId) {
       // Only the first request of a nap marks it: one log line and one counted wake per pending wake.
       return (await modifyRun(workloadId, (run) => (run.state === STATES.NAPPING && run.pendingWake !== true ? { set: { pendingWake: true } } : null))) !== null;

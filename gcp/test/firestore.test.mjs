@@ -276,6 +276,23 @@ test('setIdleReads: written apart from the transitions, when it changes and on a
   assert.equal((await store.getRun('app')).idleReads, 'request count');
 });
 
+test('setLastRequest: written apart from the transitions, when it is later than the one kept and on an existing run only', async () => {
+  const { store, calls, docs } = setup();
+  assert.equal(await store.setLastRequest('gone', 5000), false);
+  assert.equal(docs.size, 0);
+  await store.initRun('app', 1);
+  const before = await store.getRun('app');
+  assert.equal(await store.setLastRequest('app', 5000), true);
+  assert.deepEqual(await store.getRun('app'), { ...before, lastRequestAt: 5000 });
+  assert.deepEqual(commits(calls).at(-1).body.writes[0].updateMask, { fieldPaths: ['lastRequestAt'] });
+  const count = commits(calls).length;
+  assert.equal(await store.setLastRequest('app', 5000), false);
+  assert.equal(await store.setLastRequest('app', 4000), false);
+  assert.equal(commits(calls).length, count);
+  assert.equal(await store.setLastRequest('app', 6000), true);
+  assert.equal((await store.getRun('app')).lastRequestAt, 6000);
+});
+
 test('listConfigs and listWorkloads: every configuration across pages; no schedule, an empty map', async () => {
   const { store } = setup();
   for (let i = 0; i < 5; i += 1) await store.putConfig(`w${i}`, { workloadId: `w${i}` });

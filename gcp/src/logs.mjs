@@ -57,8 +57,14 @@ const pathOf = (url) => (url ?? '').replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, '
 // ones log none): IPv4 `a.b.c.d:port`, IPv6 `[addr]:port`. A bare IPv6 address is left as it is, its colons its own.
 const addressOf = (remoteIp) => remoteIp?.replace(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/, '$1').replace(/^\[([^\]]+)\](?::\d+)?$/, '$1');
 
-const requestOf = ({ httpRequest: h = {} }) => ({
-  method: h.requestMethod, url: h.requestUrl, path: pathOf(h.requestUrl), userAgent: h.userAgent, remoteIp: addressOf(h.remoteIp),
+// When the entry says the request came (ms): null without a timestamp that reads as one.
+const timeOf = (timestamp) => {
+  const at = Date.parse(timestamp);
+  return Number.isFinite(at) ? at : null;
+};
+
+const requestOf = ({ httpRequest: h = {}, timestamp }) => ({
+  method: h.requestMethod, url: h.requestUrl, path: pathOf(h.requestUrl), userAgent: h.userAgent, remoteIp: addressOf(h.remoteIp), at: timeOf(timestamp),
 });
 
 export function createLogs({ google, view, log }) {
@@ -68,7 +74,7 @@ export function createLogs({ google, view, log }) {
   };
 
   // The requests the backend service's entries hold over [from, to) (ms), oldest first, at most `limit`, through any URL map:
-  // `[{ method, url, path, userAgent, remoteIp }]`, or null. `lb`: the workload's load balancer, absent for a global one.
+  // `[{ method, url, path, userAgent, remoteIp, at }]`, or null. `lb`: the workload's load balancer, absent for a global one.
   async function requests({ backendService, lb, from, to, limit }) {
     const entries = [];
     try {

@@ -80,12 +80,19 @@ export const heartbeatStore = (runOf, now) => ({
   },
 });
 
-// What the idle check read, on the run (firestore.mjs): written when it changes, on an existing run only.
+// What the idle check read, and the last request it counted, on the run (firestore.mjs): written when it changes, or is later, on an
+// existing run only.
 export const idleReadsStore = (runOf) => ({
   setIdleReads: async (id, reads) => {
     const run = runOf(id);
     if (!run || run.idleReads === reads) return false;
     run.idleReads = reads;
+    return true;
+  },
+  setLastRequest: async (id, at) => {
+    const run = runOf(id);
+    if (!run || (run.lastRequestAt ?? 0) >= at) return false;
+    run.lastRequestAt = at;
     return true;
   },
 });
@@ -703,7 +710,7 @@ export function setup(change = () => {}, { clock = fakeClock() } = {}) {
   // install's switch (DMT_CUSTOM_PAGES).
   const fetch = (...args) => (w.fetch ?? (async () => { throw new Error('no network in tests'); }))(...args);
   const core = createController({
-    store, compute, cloudsql, gke, urlmaps, regionalUrlmaps, monitoring: { requestCount: async () => 0 }, tasks, config, now: clock.now, sleep: clock.sleep, every, newId: () => 'wake-1', log,
+    store, compute, cloudsql, gke, urlmaps, regionalUrlmaps, monitoring: { requests: async () => ({ count: 0, lastAt: null }) }, tasks, config, now: clock.now, sleep: clock.sleep, every, newId: () => 'wake-1', log,
     // A standalone workload's signals: Monitoring has no route in this fake, so each one that applies is unread.
     idleSignals: createIdleSignals({ google, project: 'p', log }),
     fetch, customPages: w.customPages === true,

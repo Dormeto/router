@@ -267,7 +267,11 @@
     "fallbacks": [],
     "holders": 0,
     "lastRequestAt": null,
-    "nap": null,
+    "nap": {
+      "eligibleAt": "2023-11-14T22:46:50.000Z",
+      "latestAt": "2023-11-14T22:51:50.000Z",
+      "inSeconds": 2010
+    },
     "route": null,
     "rules": [],
     "issues": [],

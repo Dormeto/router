@@ -1,7 +1,8 @@
 // A Google Cloud HTTP workload's row (the `list` action), status (the `status` action) and REST Workload (GET /v1/workloads/<id>, the
 // CLI's) are byte-equal to what the router answered before standalone workloads (plan 5, R31): fixtures/http-rows.json was written from
 // the code at router 7c54517, before R31 changed rows.mjs, actions.mjs and onboarding.mjs. DMT_WRITE_FIXTURE=1 writes it again (only at
-// such a base).
+// such a base). One change since, on purpose: the status's `nap`, null before, is the awake workload's estimate (the review's R19,
+// actions.test.mjs); the fixture was written again for it, and nothing else changed in it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';

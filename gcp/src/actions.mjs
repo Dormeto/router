@@ -124,7 +124,7 @@ const STANDALONE_STATUS = ['workloadId', 'name', 'kind', 'resource', 'router', '
 
 // `controller`: controller-core.mjs's; `onboarding`: onboarding.mjs's; `router`: `{ name, version, build, project, region }`; `lists`:
 // the router's IP lists (DMT_IP_LISTS). `act(payload)` answers `{ status, body }`.
-export function createActions({ controller, onboarding, store, router, lists = [], now = Date.now, log }) {
+export function createActions({ controller, onboarding, store, router, lists = [], reporter = null, now = Date.now, log }) {
   // The actions both routers share (lambda/src/lib/manager-actions.mjs), on this router's ports (onboarding.mjs's).
   const manager = onboarding?.manager;
   // The organization's level (router/manager): what the levels read, and the manager's as AWS's hibernation shows it, null while the
@@ -416,6 +416,8 @@ export function createActions({ controller, onboarding, store, router, lists = [
       return { steps, workload: { workloadId: workload.id, ...workload } };
     },
     offboard,
+    // AWS's report (controller-core.mjs): the workload's row put on the manager's bus, so the manager lists it before the next check.
+    report: async ({ workloadId }) => ({ reported: reporter ? await reporter.listed(workloadId) : false }),
     'manager-settings': pushManagerSettings,
   };
 

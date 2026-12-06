@@ -807,7 +807,7 @@ test('manager-settings over Firestore: a large organization document, 20 custom 
 
 test('an action the router does not serve: as AWS\'s controller answers it, refused unsupported with refusals, else a 400 unknown-action', async () => {
   const { act, w } = world();
-  for (const action of ['unknown', 'ensure-awake', 'report', 'clusterCheck', 'check', 'wake', 'nap', 'release', 'refresh-lists', 'events', 'constructor', '__proto__', undefined]) {
+  for (const action of ['unknown', 'ensure-awake', 'clusterCheck', 'check', 'wake', 'nap', 'release', 'refresh-lists', 'events', 'constructor', '__proto__', undefined]) {
     const message = `unknown action: ${action}`;
     assert.deepEqual(await act({ action, refusals: true }), { status: 200, body: { refused: { code: 'unsupported', message } } }, `${action} with refusals`);
     assert.deepEqual(await act({ action }), { status: 400, body: { error: message, reason: 'unknown-action' } }, `${action} without`);
@@ -896,4 +896,16 @@ test('onboard: the answer\'s Workload shows the router\'s pause, as the Workload
   await act({ action: 'offboard', workloadId: 'demo', by: 'ops' });
   const viaAction = await act({ action: 'onboard', ...INPUT, by: 'ops' });
   assert.deepEqual(viaAction.body.workload.pauses.map((p) => p.scope), ['router']);
+});
+
+test('report: the manager\'s ask after an onboarding has the router put the workload\'s row on the bus (AWS\'s action and answer); a router that reports nowhere answers false', async () => {
+  const log = { info: () => {}, warn: () => {}, error: () => {} };
+  const asked = [];
+  const reporter = { listed: async (id) => { asked.push(id); return id === 'shop'; } };
+  const act = createActions({ controller: null, onboarding: null, store: {}, router: { name: `dmtr-${REGION}` }, reporter, log });
+  assert.deepEqual(await act({ action: 'report', workloadId: 'shop', refusals: true }), { status: 200, body: { reported: true } });
+  assert.deepEqual(await act({ action: 'report', workloadId: 'gone', refusals: true }), { status: 200, body: { reported: false } });
+  assert.deepEqual(asked, ['shop', 'gone']);
+  const none = createActions({ controller: null, onboarding: null, store: {}, router: { name: `dmtr-${REGION}` }, log });
+  assert.deepEqual(await none({ action: 'report', workloadId: 'shop', refusals: true }), { status: 200, body: { reported: false } });
 });

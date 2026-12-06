@@ -34,6 +34,7 @@ const OVERLAP_MS = 5 * 60_000;
 const PAGE = 100;
 const STATE_CHANGED = 'Workload state changed';
 const CHECKED = 'Router checked';
+const LISTED = 'Workload listed';
 const ROUTER_UNKNOWN = 'router_unknown';
 const SOURCE_PREFIX = 'dormeto.router.gcp';
 const REGION_SHAPE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -356,7 +357,28 @@ export function createReporter({
     }
   }
 
+  // One workload's row, at once (AWS's `Workload listed`, after an onboarding): the manager lists the workload before this
+  // router's next check. Not the journal's business: no cursor moves. True once put; a failure is said and left to the next check.
+  async function listed(workloadId) {
+    const deadline = performance.now() + sendMs;
+    let manager = null;
+    try {
+      manager = await managerOf();
+      if (!manager) return false;
+      const workload = ((await rows())?.workloads ?? []).find((w) => w.workloadId === workloadId);
+      if (!workload) return false;
+      const detail = { at: new Date(now()).toISOString(), workload, router: `dmtr-${region}`, region, project };
+      const failure = await putItems(manager, [{ id: 'listed', entry: { Source: source, DetailType: LISTED, Detail: JSON.stringify(detail) } }], deadline, async () => {});
+      if (failure) said(failure, 'listed', manager);
+      return !failure;
+    } catch (err) {
+      log.warn('ReportFailed', { what: 'listed', ...(manager ? { host: hostOf(manager.events.url) } : {}), error: err.message });
+      return false;
+    }
+  }
+
   return {
+    listed: (workloadId) => serial(() => listed(workloadId)),
     transitioned: () => (queued ??= serial(afterTransition)),
     checked: (summary) => serial(() => afterCheck(summary)),
   };

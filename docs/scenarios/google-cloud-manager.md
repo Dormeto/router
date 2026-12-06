@@ -53,15 +53,19 @@ service: the manager calls it with an ID token of its command service account, w
 (the grant `dormeto gcp connect` makes).
 
 - **The AWS actions it answers:** `router`, `list`, `status`, `request-nap`, `force-wake`, `pause`, `resume`, `rename`,
-  `tag`, `settings`, `waiting-page`, `schedule`, `clear-schedule`, `preview`, `onboard` and `offboard`. The rows of
+  `tag`, `settings`, `waiting-page`, `schedule`, `clear-schedule`, `preview`, `onboard`, `offboard` and `report`. The rows of
   `list` carry AWS's row keys, and `status` AWS's status keys: what AWS's status reads live and Google Cloud does not
   (the last request, the load balancer's rules, the targets) keeps its key, empty. A Google Cloud row names its backend
   service where AWS's names its target group.
 - **The Google Cloud one:** `manager-settings` (below). The journal is no action's answer: the router reports it (below), and `{ "action": "events" }` is refused as any action the router does not serve (`unsupported` with `refusals`, else a 400 `unknown-action`).
 - **`router`** answers AWS's keys and `report`, where the router's reports stand (below); `GET /v1/health` answers it too,
   beside the version, for `dormeto gcp routers show`.
+- **`report`** (`{ "action": "report", "workloadId" }`, the manager's ask after an onboarding) puts the workload's row on the
+  manager's bus as one `Workload listed` event, so the manager lists the workload before the router's next check. It
+  answers AWS's `{ "reported": true }`, or `false` when the router reports nowhere, does not list the workload, or the put
+  failed (`ReportFailed`, `what: listed`): the next check lists it then.
 - **The AWS actions it does not answer:** AWS's `wake`, `nap`, `release`, `check`, `ensure-awake`,
-  `refresh-lists`, `report` and `clusterCheck`, which AWS receives as invocations, and any other name, are answered as AWS's
+  `refresh-lists` and `clusterCheck`, which AWS receives as invocations, and any other name, are answered as AWS's
   controller does: with `"refusals": true`, a refusal `unsupported` (`unknown action: <name>`); without it, a 400
   `{ "error": "unknown action: <name>", "reason": "unknown-action" }`. The wake, nap, release, check and list refresh are
   this router's own work, started by its Cloud Scheduler job and its waker.

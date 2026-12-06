@@ -542,3 +542,31 @@ test('readReport is bounded: a store that does not answer is said within its tim
   assert.deepEqual(await readReport(hung, { timeoutMs: 30 }), { error: 'not read within 30 ms' });
   assert.ok(performance.now() - started < 500);
 });
+
+// AWS's `report` action (the manager asks it after an onboarding): the workload's row, so the manager lists it before the next check.
+test('listed puts one Workload listed entry with the workload\'s row, at once; nothing without a manager or for a workload the router does not list; a failed put says so', async () => {
+  const rows = [{ workloadId: 'a', state: 'AWAKE' }, { workloadId: 'b', state: 'ASLEEP', name: 'Shop' }];
+  const s = setup({ workloads: rows });
+  await s.ready;
+  assert.equal(await s.reporter.listed('b'), true);
+  assert.equal(s.puts.length, 1);
+  assert.deepEqual(s.puts[0].body, {
+    Entries: [{
+      EventBusName: BUS.name, Source: SOURCE, DetailType: 'Workload listed',
+      Detail: JSON.stringify({ at: new Date(START).toISOString(), workload: rows[1], router: 'dmtr-europe-west1', region: REGION, project: PROJECT }),
+    }],
+  });
+  assert.equal((await s.store.getReport())?.sentThrough ?? null, null, 'the journal\'s cursor is not its business');
+  assert.equal(await s.reporter.listed('nope'), false);
+  assert.equal(s.puts.length, 1);
+
+  const alone = setup({ events: null, workloads: rows });
+  await alone.ready;
+  assert.equal(await alone.reporter.listed('b'), false);
+  assert.deepEqual([alone.grants.length, alone.puts.length], [0, 0]);
+
+  const down = setup({ workloads: rows, put: () => ({ status: 400, body: { __type: 'AccessDeniedException', message: 'no' } }) });
+  await down.ready;
+  assert.equal(await down.reporter.listed('b'), false);
+  assert.ok(down.log.lines.some(([level, event, data]) => level === 'warn' && event === 'ReportFailed' && data.what === 'listed'), JSON.stringify(down.log.lines));
+});

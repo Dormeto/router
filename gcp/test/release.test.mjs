@@ -795,15 +795,18 @@ test('the manager page says what a nap\'s event names, as stopped.mjs builds it'
 
 test('the manager page: the AWS actions Google Cloud answers unsupported, and the refused body', () => {
   const page = flat(read(MANAGER));
-  assert.match(page, /AWS's wake, nap, release, check, ensure-awake, refresh-lists, report and clusterCheck, which AWS receives as invocations, and any other name, are answered as AWS's controller does/);
+  assert.match(page, /AWS's wake, nap, release, check, ensure-awake, refresh-lists and clusterCheck, which AWS receives as invocations, and any other name, are answered as AWS's controller does/);
   assert.match(page, /with "refusals": true, a refusal unsupported \(unknown action: <name>\); without it, a 400 \{ "error": "unknown action: <name>", "reason": "unknown-action" \}/);
   assert.doesNotMatch(page, /the wake, nap, release, check and list refresh that AWS receives/);
   const actions = read('gcp/src/actions.mjs');
   assert.match(actions, /code: 'unsupported', message \} \} \}/);
   assert.match(actions, /body: \{ error: message, reason: UNKNOWN_ACTION \}/);
-  for (const name of ['wake', 'nap', 'release', 'check', 'ensure-awake', 'refresh-lists', 'report', 'clusterCheck']) {
+  for (const name of ['wake', 'nap', 'release', 'check', 'ensure-awake', 'refresh-lists', 'clusterCheck']) {
     assert.doesNotMatch(actions, new RegExp(`^    '?${name}'?: `, 'm'), `${name} is not an action here`);
   }
+  // report is served: the workload's row on the manager's bus, AWS's answer.
+  assert.match(actions, /^    report: /m);
+  assert.match(page, /report.*puts the workload's row on the manager's bus as one Workload listed event.*answers AWS's \{ "reported": true \}, or false/);
 });
 
 test('the manager page: the REST names, the status\'s settings and what a refusal says', () => {

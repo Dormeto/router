@@ -209,7 +209,7 @@ export function fromEnvironment(env = process.env, { fetch, log = logger } = {})
   });
   const onboarding = createOnboarding({ store, compute, cloudsql, gke, urlmaps, regionalUrlmaps, core, config, customPages, log });
   const router = { name: `dmtr-${config.region}`, version: config.version, build: config.build, project: config.project, region: config.region };
-  actions = createActions({ controller: core, onboarding, store, router, lists, log });
+  actions = createActions({ controller: core, onboarding, store, router, lists, reporter, log });
   const handler = createControllerApi({ core, onboarding, config, actions, report: () => readReport(firestore) });
   // SIGTERM commits the buffered stats (server.mjs).
   handler.flush = () => store.flushStats();

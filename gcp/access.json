@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "install": 1,
   "apis": [
     "compute.googleapis.com",
     "run.googleapis.com",
@@ -560,6 +561,31 @@
           ]
         }
       }
+    },
+    "upgrades": {
+      "apis": [],
+      "roles": {
+        "dormetoRouterUpgrade": {
+          "title": "Dormeto router upgrade",
+          "description": "Lets a Dormeto router update its own two Cloud Run services to a newer release of Dormeto's router image, when the manager asks. Granted on the router's controller and waker services only.",
+          "permissions": [
+            "run.services.get",
+            "run.services.update",
+            "run.operations.get"
+          ]
+        }
+      },
+      "router": [
+        {
+          "role": "projects/{project}/roles/dormetoRouterUpgrade",
+          "on": "controller"
+        },
+        {
+          "role": "projects/{project}/roles/dormetoRouterUpgrade",
+          "on": "waker"
+        }
+      ],
+      "operator": {}
     }
   },
   "manager": {

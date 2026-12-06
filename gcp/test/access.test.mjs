@@ -55,9 +55,9 @@ const includesAll = (list, wanted, where) => {
   assert.deepEqual(missing, [], `${where} lacks ${missing.join(', ')}`);
 };
 
-test('the manifest is valid JSON, version 1, with its eight sections', async () => {
+test('the manifest is valid JSON, version 1, with its install number and its eight sections', async () => {
   const m = await load();
-  assert.deepEqual(Object.keys(m), ['version', 'apis', 'roles', 'predefined', 'router', 'operator', 'features', 'manager']);
+  assert.deepEqual(Object.keys(m), ['version', 'install', 'apis', 'roles', 'predefined', 'router', 'operator', 'features', 'manager']);
   assert.equal(m.version, 1);
 });
 
@@ -322,9 +322,9 @@ test('npm test runs the Google Cloud tests', async () => {
 });
 
 // Spec sections 4, 8 and 9: optional features, not in `apis`.
-test('features: cloud-sql and gke, their APIs apart from the ten', async () => {
+test('features: cloud-sql, gke and upgrades, their APIs apart from the ten', async () => {
   const m = await load();
-  assert.deepEqual(Object.keys(m.features), ['cloud-sql', 'gke']);
+  assert.deepEqual(Object.keys(m.features), ['cloud-sql', 'gke', 'upgrades']);
   assert.deepEqual(m.features['cloud-sql'].apis, ['sqladmin.googleapis.com']);
   assert.deepEqual(m.features.gke.apis, ['container.googleapis.com']);
   for (const api of ['sqladmin.googleapis.com', 'container.googleapis.com']) assert.ok(!m.apis.includes(api), `${api} must not be in apis`);

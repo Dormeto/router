@@ -2,7 +2,7 @@
 // (vision docs/specs/2026-12-06-google-cloud-router-upgrade-design.md §5.2).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRun, CALLS } from '../src/run.mjs';
+import { createRun, settled, CALLS } from '../src/run.mjs';
 
 const BASE = 'https://run.googleapis.com/v2/projects/p/locations/europe-west2';
 const SERVICE = {
@@ -42,8 +42,7 @@ test('get reads a service of the router\'s region by its name', async () => {
 
 test('deploy changes the image and DMT_VERSION of the template it read, and nothing else', async () => {
   const { calls, run } = fake({ [`PATCH ${BASE}/services/dmtr-europe-west2-waker?updateMask=template`]: { name: 'projects/p/locations/europe-west2/operations/op1', done: false } });
-  const op = await run.deploy('dmtr-europe-west2-waker', { image: 'europe-docker.pkg.dev/dormeto-releases/router/router@sha256:new', version: '0.45.0' });
-  assert.equal(op.name, 'projects/p/locations/europe-west2/operations/op1');
+  await run.deploy('dmtr-europe-west2-waker', { image: 'europe-docker.pkg.dev/dormeto-releases/router/router@sha256:new', version: '0.45.0' });
   const [, patch] = calls;
   assert.equal(patch.method, 'PATCH');
   assert.deepEqual(Object.keys(patch.body), ['template'], 'only the template is sent: the mask names it alone');
@@ -68,23 +67,39 @@ test('deploy adds DMT_VERSION to a service that has none', async () => {
   assert.deepEqual(calls[1].body.template.containers[0].env, [{ name: 'DMT_ROLE', value: 'waker' }, { name: 'DMT_VERSION', value: '0.45.0' }]);
 });
 
-test('wait polls the operation until it is done, and gives its response', async () => {
-  let polls = 0;
-  const { calls, run } = fake({ 'GET https://run.googleapis.com/v2/projects/p/locations/europe-west2/operations/op1': () => (++polls < 3 ? { done: false } : { done: true, response: { name: 'svc' } }) });
-  assert.deepEqual(await run.wait({ name: 'projects/p/locations/europe-west2/operations/op1', done: false }), { name: 'svc' });
-  assert.equal(calls.length, 3);
+const READY = { reconciling: false, terminalCondition: { state: 'CONDITION_SUCCEEDED' }, latestReadyRevision: 'r8', latestCreatedRevision: 'r8' };
+const withImage = (image, more) => ({ ...structuredClone(SERVICE), template: { containers: [{ image }] }, ...more });
+
+test('settled: ready only when the terminal condition succeeded, nothing reconciles and the latest revision is the one serving', () => {
+  assert.deepEqual(settled(withImage('i', READY)), { image: 'i', ready: true, reconciling: false, why: 'CONDITION_SUCCEEDED' });
+  assert.equal(settled(withImage('i', { ...READY, reconciling: true })).ready, false);
+  assert.equal(settled(withImage('i', { ...READY, latestReadyRevision: 'r7' })).ready, false, 'the old revision still serves');
+  assert.equal(settled(withImage('i', { ...READY, latestReadyRevision: undefined, latestCreatedRevision: undefined })).ready, false);
+  assert.deepEqual(settled(withImage('i', { reconciling: false, terminalCondition: { state: 'CONDITION_FAILED', message: 'image not found' }, latestReadyRevision: 'r7', latestCreatedRevision: 'r8' })),
+    { image: 'i', ready: false, reconciling: false, why: 'image not found' });
+  assert.deepEqual(settled({}), { image: '', ready: false, reconciling: false, why: 'no condition' });
 });
 
-test('wait: an operation already done is not polled; a failed one throws Google\'s message; one that never ends times out', async () => {
-  const { calls, run } = fake({ 'GET https://run.googleapis.com/v2/projects/p/locations/europe-west2/operations/op2': { done: false } });
-  assert.deepEqual(await run.wait({ name: 'x', done: true, response: { ok: 1 } }), { ok: 1 });
-  assert.equal(calls.length, 0);
-  await assert.rejects(run.wait({ name: 'x', done: true, error: { code: 9, message: 'Revision is not ready: image not found' } }), /Revision is not ready: image not found/);
+test('ready polls the service until the revision of the image serves', async () => {
+  const answers = [withImage('new', { reconciling: true }), withImage('new', { reconciling: true, terminalCondition: { state: 'CONDITION_RECONCILING' } }), withImage('new', READY)];
+  const { calls, run } = fake({ [`GET ${BASE}/services/dmtr-europe-west2-waker`]: () => answers.shift() });
+  await run.ready('dmtr-europe-west2-waker', 'new');
+  assert.deepEqual(calls.map((c) => c.method), ['GET', 'GET', 'GET'], 'the service only: no operation is read');
+});
+
+test('ready throws Cloud Run\'s reason when the revision does not start, and after 5 minutes when nothing settles', async () => {
+  const failed = withImage('new', { reconciling: false, terminalCondition: { state: 'CONDITION_FAILED', message: 'Revision r8 is not ready: image not found' }, latestReadyRevision: 'r7', latestCreatedRevision: 'r8' });
+  const { run } = fake({ [`GET ${BASE}/services/dmtr-europe-west2-waker`]: failed });
+  await assert.rejects(run.ready('dmtr-europe-west2-waker', 'new'), /dmtr-europe-west2-waker does not serve its new revision: Revision r8 is not ready: image not found/);
   let t = 0;
-  const slow = createRun({ google: { request: async () => ({ done: false }) }, project: 'p', region: 'europe-west2', sleep: async () => {}, now: () => (t += 60_000) });
-  await assert.rejects(slow.wait({ name: 'projects/p/locations/europe-west2/operations/op2', done: false }), /did not end within 600 s/);
+  const slow = createRun({ google: { request: async () => withImage('new', { reconciling: true }) }, project: 'p', region: 'europe-west2', sleep: async () => {}, now: () => (t += 60_000) });
+  await assert.rejects(slow.ready('dmtr-europe-west2-waker', 'new'), /did not serve its new revision within 300 s/);
+  // The template not yet the new one (the update is not read back yet): it waits, it does not judge the old revision.
+  const stale = [withImage('old', READY), withImage('new', READY)];
+  const { run: later } = fake({ [`GET ${BASE}/services/dmtr-europe-west2-waker`]: () => stale.shift() });
+  await later.ready('dmtr-europe-west2-waker', 'new');
 });
 
 test('CALLS', () => {
-  assert.deepEqual(CALLS, { get: ['run.services.get'], deploy: ['run.services.get', 'run.services.update'], wait: ['run.operations.get'] });
+  assert.deepEqual(CALLS, { get: ['run.services.get'], deploy: ['run.services.get', 'run.services.update'], ready: ['run.services.get'] });
 });

@@ -570,8 +570,7 @@
           "description": "Lets a Dormeto router update its own two Cloud Run services to a newer release of Dormeto's router image, when the manager asks. Granted on the router's controller and waker services only.",
           "permissions": [
             "run.services.get",
-            "run.services.update",
-            "run.operations.get"
+            "run.services.update"
           ]
         }
       },

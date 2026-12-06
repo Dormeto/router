@@ -983,8 +983,8 @@ test('the docs name dormeto gcp routers install, uninstall and show, and the old
 test('the manager page names the upgrade action, each of its refusals, the feature\'s role and its permissions', () => {
   const page = read(MANAGER);
   const code = read('gcp/src/upgrade.mjs');
-  const reasons = [...code.matchAll(/refuse\('([a-z-]+)'/g)].map((m) => m[1]);
-  assert.deepEqual(reasons.sort(), ['access-change', 'not-newer', 'own-image', 'upgrade-not-granted', 'upgrade-running']);
+  const reasons = [...new Set([...code.matchAll(/refuse\('([a-z-]+)'/g)].map((m) => m[1]))];
+  assert.deepEqual(reasons.sort(), ['access-change', 'not-newer', 'own-image', 'registry-unreadable', 'upgrade-not-granted', 'upgrade-running']);
   for (const reason of reasons) assert.ok(page.includes(`\`${reason}\``), reason);
   const { features } = JSON.parse(read('gcp/access.json'));
   for (const permission of features.upgrades.roles.dormetoRouterUpgrade.permissions) assert.ok(page.includes(`\`${permission}\``), permission);

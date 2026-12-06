@@ -940,7 +940,12 @@ test('upgrade: the action asks the router\'s upgrade of itself, op get reads the
   assert.deepEqual([res.statusCode, JSON.parse(res.body)], [200, { state: 'done', version: '0.45.0' }]);
   // The router's answer says whether the manager may ask.
   assert.deepEqual((await act({ action: 'router' })).body.upgrade, { allowed: true, image: 'dormeto', access: 'abc', last: null });
+  // A work that throws (a failure after the controller was replaced) answers 500: the queue runs the task again.
+  const failing = createControllerApi({ core: null, onboarding: null, config: {}, actions: act, upgrades: { work: async () => { throw new Error('the controller answers version 0.44.0, not 0.45.0'); } } });
+  await assert.rejects(failing(request('POST', '/v1/tasks', JSON.stringify({ action: 'upgrade' }))), /answers version 0\.44\.0/);
   // A controller built without it (no test of another module wires it) refuses the action and the task.
   const none = createActions({ controller, onboarding: null, store: {}, router: { name: `dmtr-${REGION}` }, log });
   assert.equal((await none(ask)).body.reason, 'unsupported');
+  const bare = await createControllerApi({ core: null, onboarding: null, config: {}, actions: none })(request('POST', '/v1/tasks', JSON.stringify({ action: 'upgrade' })));
+  assert.equal(bare.statusCode, 400);
 });

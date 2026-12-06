@@ -280,8 +280,18 @@ export function createFirestoreStore({ google, project, database, region = datab
     async getUpgrade() {
       return (await read(ROUTER_UPGRADE))?.value.upgrade ?? null;
     },
-    async putUpgrade(upgrade) {
-      await commit([{ update: { name: named(ROUTER_UPGRADE), fields: toFields({ upgrade }) } }]);
+    // Written only when the stored upgrade is still `from` (null: none), so that two requests, or two works, do not
+    // overwrite each other: false when it changed meanwhile.
+    async putUpgrade(upgrade, from) {
+      const doc = await read(ROUTER_UPGRADE);
+      if (JSON.stringify(doc?.value.upgrade ?? null) !== JSON.stringify(from ?? null)) return false;
+      try {
+        await commit([{ update: { name: named(ROUTER_UPGRADE), fields: toFields({ upgrade }) }, currentDocument: doc ? { updateTime: doc.updateTime } : { exists: false } }]);
+        return true;
+      } catch (err) {
+        if (lostPrecondition(err) || err?.status === 'ALREADY_EXISTS') return false;
+        throw err;
+      }
     },
 
     // The router-wide pause, as stored: { by, at, reason, until?, keepAsleep }, or null.

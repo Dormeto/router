@@ -24,7 +24,7 @@ import { customPagesOf } from './pages.mjs';
 import { createReporter, readReport, withReports } from './report.mjs';
 import { createRun } from './run.mjs';
 import { createTasks } from './tasks.mjs';
-import { createUpgrade } from './upgrade.mjs';
+import { createRegistry, createUpgrade } from './upgrade.mjs';
 import { accessDigest } from './access-digest.mjs';
 import { createUrlMaps } from './urlmaps.mjs';
 
@@ -96,7 +96,8 @@ export function createControllerApi({ core, onboarding, config, actions, report,
       if (!Array.isArray(names) || names.some((name) => typeof name !== 'string')) throw bad('a refreshLists task needs its names');
       return core.refreshLists(names);
     },
-    // The router's upgrade of itself, queued by the `upgrade` action (upgrade.mjs).
+    // The router's upgrade of itself, queued by the `upgrade` action (upgrade.mjs). What it throws (a failure after the
+    // controller was replaced) answers 500: the queue runs the task again, on the new controller.
     upgrade: () => {
       if (!upgrades) throw bad('this router has no upgrade of itself');
       return upgrades.work();
@@ -227,6 +228,7 @@ export function fromEnvironment(env = process.env, { fetch, log = logger } = {})
     tasks: createTasks({ google, project, region: env.DMT_REGION, queue: env.DMT_QUEUE, serviceAccount: env.DMT_SERVICE_ACCOUNT }),
     config,
     accessDigest: accessDigest(MANIFEST),
+    digestOf: createRegistry({ fetch }),
     health: async () => {
       const res = await (fetch ?? globalThis.fetch)(`${config.controllerUrl}/v1/health`, {
         headers: { authorization: `Bearer ${await identity.token(config.controllerUrl)}` }, signal: AbortSignal.timeout(10_000),

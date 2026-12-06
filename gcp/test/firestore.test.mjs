@@ -1055,10 +1055,14 @@ test('the install record (install/record, the CLI\'s): read from its JSON field,
   assert.deepEqual(Object.keys(docs.get('install/record').fields), ['data'], 'the document keeps its one field');
 });
 
-test('the upgrade (router/upgrade): none, then the last one written', async () => {
+test('the upgrade (router/upgrade): none, then written only from the state the writer read', async () => {
   const { store } = setup();
   assert.equal(await store.getUpgrade(), null);
-  await store.putUpgrade({ version: '0.45.0', state: 'running', startedAt: 5 });
-  await store.putUpgrade({ version: '0.45.0', state: 'done', startedAt: 5, endedAt: 9 });
-  assert.deepEqual(await store.getUpgrade(), { version: '0.45.0', state: 'done', startedAt: 5, endedAt: 9 });
+  const running = { version: '0.45.0', state: 'running', startedAt: 5 };
+  assert.equal(await store.putUpgrade(running, null), true);
+  assert.equal(await store.putUpgrade({ ...running, startedAt: 6 }, null), false, 'a second request that also read none');
+  const done = { ...running, state: 'done', endedAt: 9 };
+  assert.equal(await store.putUpgrade(done, running), true);
+  assert.equal(await store.putUpgrade({ ...running, state: 'failed' }, running), false, 'a work that read the state before it changed');
+  assert.deepEqual(await store.getUpgrade(), done);
 });

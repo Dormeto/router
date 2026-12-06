@@ -46,7 +46,7 @@ test('the feature upgrades: one role on the router\'s two services, no API, noth
   assert.equal(install, 1);
   const f = features.upgrades;
   assert.deepEqual(f.apis, []);
-  assert.deepEqual(f.roles.dormetoRouterUpgrade.permissions, ['run.services.get', 'run.services.update', 'run.operations.get']);
+  assert.deepEqual(f.roles.dormetoRouterUpgrade.permissions, ['run.services.get', 'run.services.update']);
   assert.deepEqual(f.router, [
     { role: 'projects/{project}/roles/dormetoRouterUpgrade', on: 'controller' },
     { role: 'projects/{project}/roles/dormetoRouterUpgrade', on: 'waker' },

@@ -978,3 +978,17 @@ test('the docs name dormeto gcp routers install, uninstall and show, and the old
   assert.match(flat(read('README.md')), /dormeto gcp routers install/);
   assert.match(flat(read('terraform/gcp-dev/README.md')), /dormeto gcp routers uninstall/);
 });
+
+// vision docs/specs/2026-12-06-google-cloud-router-upgrade-design.md §5: the manager's page says the upgrade the code does.
+test('the manager page names the upgrade action, each of its refusals, the feature\'s role and its permissions', () => {
+  const page = read(MANAGER);
+  const code = read('gcp/src/upgrade.mjs');
+  const reasons = [...code.matchAll(/refuse\('([a-z-]+)'/g)].map((m) => m[1]);
+  assert.deepEqual(reasons.sort(), ['access-change', 'not-newer', 'own-image', 'upgrade-not-granted', 'upgrade-running']);
+  for (const reason of reasons) assert.ok(page.includes(`\`${reason}\``), reason);
+  const { features } = JSON.parse(read('gcp/access.json'));
+  for (const permission of features.upgrades.roles.dormetoRouterUpgrade.permissions) assert.ok(page.includes(`\`${permission}\``), permission);
+  assert.match(page, /dormeto gcp routers install --with upgrades/);
+  assert.match(page, /docker\.pkg\.dev\/dormeto-releases\/router\/router/);
+  assert.match(read('README.md'), /google-cloud-manager\.md#upgrades-from-the-manager/);
+});

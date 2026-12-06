@@ -654,6 +654,10 @@ the load balancer's request logs and ignores what the waker ignores: the logs de
 sampled, but an empty log leaves the count to decide. GKE refuses a KEDA `minReplicaCount: 0`. The fixes' acceptance passed on 2026-11-08 in
 `dormeto-dev`, with the image 0.38.0-dev.2 and the CLI built from `main`.
 
+Not released yet: router 0.45.0. A router installed `--with upgrades` (the role `dormetoRouterUpgrade` on its own two
+Cloud Run services) upgrades itself to a newer release of Dormeto's image when the manager asks, between two releases
+whose install is the same: [the manager page](docs/scenarios/google-cloud-manager.md#upgrades-from-the-manager).
+
 ```bash
 # Build (podman, linux/amd64) dormeto-router:<version> from gcp/Containerfile; <version> is x.y.z, or a pre-release:
 # x.y.z-dev.<n> for a dev image, x.y.z-rc.<n> for a release candidate (a release's own tag is immutable once pushed)

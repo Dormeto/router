@@ -64,6 +64,15 @@ service: the manager calls it with an ID token of its command service account, w
   manager's bus as one `Workload listed` event, so the manager lists the workload before the router's next check. It
   answers AWS's `{ "reported": true }`, or `false` when the router reports nowhere, does not list the workload, or the put
   failed (`ReportFailed`, `what: listed`): the next check lists it then.
+- **`upgrade`** (`{ "action": "upgrade", "version", "digests": { "europe", "us", "asia" }, "access", "by" }`) has the
+  router update its own waker service, then its controller, to Dormeto's public image of a newer release, by the digest
+  of its region's multi-region. It answers `{ "operation": "upgrade", "state": "running", "version", "from" }` and does
+  the work in a task of its queue; `{ "action": "upgrade", "op": "get" }` answers the last one, `{ "version", "from",
+  "state": "running|done|failed", "step", "error"?, "by", "startedAt", "endedAt"? }`, or `{ "state": "none" }`. It is
+  refused 409 with the reason `upgrade-not-granted` (the router was not installed `--with upgrades`), `own-image` (an
+  image of `--image`), `access-change` (`access` is not the digest of this router's `access.json`: the release needs
+  another install), `not-newer` or `upgrade-running`: each is `dormeto gcp routers install`'s to do. In `router`,
+  `upgrade` says `{ "allowed", "image": "dormeto|own", "access", "last" }`. See [Upgrades](#upgrades-from-the-manager).
 - **The AWS actions it does not answer:** AWS's `wake`, `nap`, `release`, `check`, `ensure-awake`,
   `refresh-lists` and `clusterCheck`, which AWS receives as invocations, and any other name, are answered as AWS's
   controller does: with `"refusals": true`, a refusal `unsupported` (`unknown action: <name>`); without it, a 400
@@ -217,6 +226,25 @@ An ended window (a schedule's window with a date that is past) is removed from i
 `endedWindowDays` days ago: the organization's value, 365 days when it sets none, and 0 keeps them. When the
 organization's settings cannot be read, none is removed, since the organization's 0 may be there. Each removal is
 logged, `EndedWindowsRemoved`.
+
+## Upgrades from the manager
+
+Not released yet: router 0.45.0.
+
+A router installed with `dormeto gcp routers install --with upgrades` holds the role `dormetoRouterUpgrade`
+(`run.services.get`, `run.services.update`, `run.operations.get`) on its own two Cloud Run services, and nowhere else.
+The manager then asks it to upgrade itself: the manager gains no permission in the project.
+
+- **What it changes:** the two services' image and `DMT_VERSION`, every other setting of the install kept, then the
+  install record's image, version and digest. Cloud Run keeps the old revision serving until the new one is ready, and
+  keeps it when the new one never starts.
+- **What it never does:** deploy an image outside `<europe|us|asia>-docker.pkg.dev/dormeto-releases/router/router`,
+  change a role, a grant or any other resource. A release whose install differs (the access digest: the APIs, the
+  roles' permissions, the grants, the features and the manifest's `install` number) is refused, and the CLI installs it.
+- **When a step fails:** the upgrade ends `failed` with its step and Google's message, the services as Cloud Run left
+  them. The next request starts again and leaves a service already on the target.
+- **What the grant allows beyond this code:** IAM cannot limit which image an update deploys. Whoever takes over the
+  controller could deploy another image as the router's service account, which it already runs as.
 
 ## Limits
 

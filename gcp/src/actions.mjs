@@ -3,7 +3,8 @@
 // action by the code behind the REST routes, which stay for the CLI. The manager's seam changes only its transport.
 //
 // `refusals: true` (the manager's synchronous calls) turns a refusal into AWS's answer, `{ refused: { code, message } }` (vision
-// refusals design §1), its status read as AWS's code: 400 invalid, 404 not_found, 409 conflict. Without it, the REST routes' error and
+// refusals design §1), its status read as AWS's code: 400 invalid, 404 not_found, 409 conflict; the `upgrade` action's, Google
+// Cloud's own, adds the refusal's `reason` (REASONED). Without it, the REST routes' error and
 // status, `{ error, reason, problems? }`. The problems AWS answers as `{ problems }` (settings, the waiting page, a schedule) are answers
 // either way. An action the router does not serve is answered as AWS's controller does (`unsupported` with refusals, else a 400 with
 // reason `unknown-action`): the wake, nap, release, check and list refresh of AWS's own invocations among them, as the router's own work
@@ -33,6 +34,10 @@ import { isRegionalLb } from './switch.mjs';
 // A refusal's status as AWS's code (lambda/src/lib/refusal.mjs).
 const CODES = { 400: 'invalid', 404: 'not_found', 409: 'conflict' };
 const UNKNOWN_ACTION = 'unknown-action';
+// The actions whose refusal, asked as an answer, says its reason beside AWS's code: the manager decides from it
+// (`upgrade-running` is followed, the others end the operation by name). The actions both routers serve keep AWS's
+// answer, `{ code, message }`, whose tests hold the two routers to the same refusals.
+const REASONED = new Set(['upgrade']);
 const ETAG_MAX = 256;
 // Where the router reports (report.mjs): the route's https URL, and the audience of its identity token (the API's endpoint).
 const EVENTS_REFUSED = 'events: { url, audience }, the https URL the router reports to and the audience of its identity token';
@@ -446,8 +451,9 @@ export function createActions({ controller, onboarding, store, router, lists = [
       if (!(err instanceof Refusal)) throw err;
       if (payload.refusals !== true) return { status: err.status, body: { error: err.message, reason: err.reason, ...(err.problems ? { problems: err.problems } : {}) } };
       const code = err.reason === 'unsupported' ? 'unsupported' : CODES[err.status] ?? 'invalid';
-      log.info('Refused', { action, workloadId: payload.workloadId ?? null, code, message: err.message });
-      return { status: 200, body: { refused: { code, message: err.message } } };
+      const reason = REASONED.has(action) && err.reason ? { reason: err.reason } : {};
+      log.info('Refused', { action, workloadId: payload.workloadId ?? null, code, ...reason, message: err.message });
+      return { status: 200, body: { refused: { code, message: err.message, ...reason } } };
     }
   };
 }

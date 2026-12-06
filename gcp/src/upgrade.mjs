@@ -176,10 +176,14 @@ export function createUpgrade({ store, run, tasks, config, accessDigest, health,
   }
 
   // What the manager reads before it offers the upgrade: whether this router may, on which image, and this image's access.
+  // `recorded`: the version the install record names, absent when it names none. It stays the version before while an
+  // upgrade that replaced the controller has not ended, which is how the manager tells that one from a router the CLI
+  // installed at the same version after a failed upgrade.
   async function info() {
     const install = await store.getInstall().catch(() => null);
     const image = !install?.image ? null : install.digest && String(install.image).startsWith(`${repository}:`) ? 'dormeto' : 'own';
-    return { allowed: Boolean(install?.features?.includes('upgrades')), image, access: accessDigest, last: await store.getUpgrade().then(shown, () => null) };
+    const recorded = typeof install?.routerVersion === 'string' && install.routerVersion ? { recorded: install.routerVersion } : {};
+    return { allowed: Boolean(install?.features?.includes('upgrades')), image, ...recorded, access: accessDigest, last: await store.getUpgrade().then(shown, () => null) };
   }
 
   return { request, work, get, info };

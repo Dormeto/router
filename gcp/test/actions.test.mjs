@@ -912,7 +912,8 @@ test('report: the manager\'s ask after an onboarding has the router put the work
 });
 
 test('upgrade: the action asks the router\'s upgrade of itself, op get reads the last one, a refusal keeps its reason, and the task runs the work', async () => {
-  const log = { info: () => {}, warn: () => {}, error: () => {} };
+  const logs = [];
+  const log = { info: (event, detail) => logs.push([event, detail]), warn: () => {}, error: () => {} };
   const asked = [];
   const upgrades = {
     request: async (payload) => {
@@ -933,7 +934,9 @@ test('upgrade: the action asks the router\'s upgrade of itself, op get reads the
   assert.deepEqual(asked, [{ version: '0.45.0', digests: { europe: 'sha256:x' }, access: 'abc', by: 'ann' }]);
   assert.deepEqual(await act({ action: 'upgrade', op: 'get' }), { status: 200, body: { state: 'none' } });
   assert.deepEqual(await act({ ...ask, version: '0.1.0' }), { status: 409, body: { error: 'this router runs 0.44.0: 0.1.0 is not newer', reason: 'not-newer' } });
-  assert.deepEqual((await act({ ...ask, version: '0.1.0', refusals: true })).body.refused.message, 'this router runs 0.44.0: 0.1.0 is not newer');
+  // With refusals, the upgrade's refusal says its reason beside AWS's code: the manager decides from it.
+  assert.deepEqual(await act({ ...ask, version: '0.1.0', refusals: true }), { status: 200, body: { refused: { code: 'conflict', message: 'this router runs 0.44.0: 0.1.0 is not newer', reason: 'not-newer' } } });
+  assert.deepEqual(logs.at(-1), ['Refused', { action: 'upgrade', workloadId: null, code: 'conflict', reason: 'not-newer', message: 'this router runs 0.44.0: 0.1.0 is not newer' }]);
   // The task of the router's queue.
   const handler = createControllerApi({ core: null, onboarding: null, config: {}, actions: act, upgrades });
   const res = await handler(request('POST', '/v1/tasks', JSON.stringify({ action: 'upgrade' })));
@@ -946,6 +949,7 @@ test('upgrade: the action asks the router\'s upgrade of itself, op get reads the
   // A controller built without it (no test of another module wires it) refuses the action and the task.
   const none = createActions({ controller, onboarding: null, store: {}, router: { name: `dmtr-${REGION}` }, log });
   assert.equal((await none(ask)).body.reason, 'unsupported');
+  assert.deepEqual((await none({ ...ask, refusals: true })).body, { refused: { code: 'unsupported', message: 'this router has no upgrade of itself', reason: 'unsupported' } });
   const bare = await createControllerApi({ core: null, onboarding: null, config: {}, actions: none })(request('POST', '/v1/tasks', JSON.stringify({ action: 'upgrade' })));
   assert.equal(bare.statusCode, 400);
 });

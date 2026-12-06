@@ -69,8 +69,10 @@ service: the manager calls it with an ID token of its command service account, w
   of its region's multi-region. It answers `{ "operation": "upgrade", "state": "running", "version", "from" }` and does
   the work in a task of its queue; `{ "action": "upgrade", "op": "get" }` answers the last one, `{ "version", "from",
   "state": "running|done|failed", "step", "error"?, "by", "startedAt", "endedAt"? }`, or `{ "state": "none" }`. In
-  `router`, `upgrade` says `{ "allowed", "image": "dormeto|own|null", "access", "last" }` (`image` is null before any
-  install record). Its refusals are 409, each with a reason:
+  `router`, `upgrade` says `{ "allowed", "image": "dormeto|own|null", "recorded"?, "access", "last" }` (`image` is null
+  before any install record; `recorded` is the version the install record names, absent when it names none: it stays
+  the version before while an upgrade that replaced the controller has not ended). Its refusals are 409, each with a
+  reason:
   - `upgrade-not-granted` (the router was not installed `--with upgrades`), `own-image` (an image of `--image`) and
     `access-change` (`access` is not the digest of this router's `access.json`: the release needs another install)
     are `dormeto gcp routers install`'s to do;
@@ -85,7 +87,10 @@ service: the manager calls it with an ID token of its command service account, w
   `{ "error": "unknown action: <name>", "reason": "unknown-action" }`. The wake, nap, release, check and list refresh are
   this router's own work, started by its Cloud Scheduler job and its waker.
 - **Refusals.** With `"refusals": true`, a refusal is a 200 `{ "refused": { "code", "message" } }` with AWS's codes,
-  `invalid`, `not_found`, `conflict` and `unsupported`; without it, the REST routes' status and `{ "error", "reason" }`. The problems
+  `invalid`, `not_found`, `conflict` and `unsupported`; without it, the REST routes' status and `{ "error", "reason" }`.
+  An `upgrade` refusal also carries its reason, `{ "refused": { "code", "message", "reason" } }` (`upgrade-running`,
+  `not-newer`, `access-change`…, `bad-request` for a 400): the manager decides from it. The actions AWS serves too keep
+  AWS's two fields. The problems
   AWS answers as `{ "problems": […] }` (a settings write, a waiting page, a schedule) are answers either way. A pause's
   `keepAsleep` that is not `true` or `false` is refused (`invalid`: `keepAsleep must be true or false`), as on AWS.
 - **The REST names beside AWS's.** The REST Workload carries `workloadId` beside `id` and `pauses` (a list, as the rows' are)
@@ -257,8 +262,10 @@ it to upgrade itself: the manager gains no permission in the project.
   controller could deploy another image as the router's service account, which it already runs as.
 - **What the manager does:** it reads `upgrade` in the `router` answer and offers the upgrade only when the router
   would take it: installed `--with upgrades`, on Dormeto's image, with the access of the manager's release. Otherwise
-  it shows the reason with the `dormeto gcp routers install` command. Its operation sends the action with the
-  release's digests and reads `op: get` every 10 s, for 16 minutes at most. `dormeto gcp routers upgrade` starts that
+  it shows the reason with the `dormeto gcp routers install` command. A router at the release whose last upgrade to it
+  failed is offered the upgrade again only while `recorded` is another version: the same version asked again ends it.
+  Its operation sends the action with the release's digests and reads `op: get` every 10 s, for 16 minutes at most; a
+  send refused `upgrade-running` is followed as its own, and any other refusal ends the operation with its reason. `dormeto gcp routers upgrade` starts that
   operation from the CLI.
 
 ## Limits

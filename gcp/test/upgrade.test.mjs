@@ -303,8 +303,20 @@ test('the work without a running upgrade does nothing; get without any says none
   assert.deepEqual([s.calls, done.calls], [[], []]);
 });
 
-test('info: whether the manager may ask, on which image, this image\'s access and the last upgrade', async () => {
-  assert.deepEqual(await setup().upgrades.info(), { allowed: true, image: 'dormeto', access: 'same', last: { state: 'none' } });
+test('info: whether the manager may ask, on which image, the version its install record names, this image\'s access and the last upgrade', async () => {
+  assert.deepEqual(await setup().upgrades.info(), { allowed: true, image: 'dormeto', recorded: '0.44.0', access: 'same', last: { state: 'none' } });
   assert.deepEqual(await setup({ install: null }).upgrades.info(), { allowed: false, image: null, access: 'same', last: { state: 'none' } });
-  assert.equal((await setup({ install: { image: 'x/y:1', features: [] } }).upgrades.info()).image, 'own');
+  // A record without a version (one a CLI before the field wrote): absent, not null.
+  assert.deepEqual(await setup({ install: { image: 'x/y:1', features: [] } }).upgrades.info(), { allowed: false, image: 'own', access: 'same', last: { state: 'none' } });
+});
+
+test('info: recorded stays the version before while an upgrade has not ended, and is the release once it has', async () => {
+  const s = setup({ health: ['0.44.0'] });
+  await s.upgrades.request(ASK);
+  await assert.rejects(s.upgrades.work(), /the controller answers version 0\.44\.0, not 0\.45\.0/);
+  assert.equal((await s.upgrades.info()).recorded, '0.44.0');
+  const next = setup({ upgrade: s.upgrade, images: s.images, running: '0.45.0' });
+  await next.upgrades.work();
+  const info = await next.upgrades.info();
+  assert.deepEqual([info.recorded, info.last.state], ['0.45.0', 'done']);
 });

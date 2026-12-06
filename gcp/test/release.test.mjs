@@ -992,3 +992,22 @@ test('the manager page names the upgrade action, each of its refusals, the featu
   assert.match(page, /docker\.pkg\.dev\/dormeto-releases\/router\/router/);
   assert.match(read('README.md'), /google-cloud-manager\.md#upgrades-from-the-manager/);
 });
+
+test('the manager page says the router answer\'s upgrade field as the code builds it, and the reason an upgrade\'s refusal carries', async () => {
+  const page = flat(read(MANAGER));
+  // The keys of info(), in its order, with a full install record.
+  const { createUpgrade } = await import('../src/upgrade.mjs');
+  const repository = 'europe-docker.pkg.dev/dormeto-releases/router/router';
+  const upgrades = createUpgrade({
+    store: { getInstall: async () => ({ image: `${repository}:0.44.0`, routerVersion: '0.44.0', digest: 'sha256:0', features: ['upgrades'] }), getUpgrade: async () => null },
+    config: { region: 'europe-west2', version: '0.44.0' }, accessDigest: 'a',
+  });
+  const keys = Object.keys(await upgrades.info());
+  assert.ok(keys.includes('recorded'));
+  const shape = keys.map((key) => ({ image: '"image": "dormeto|own|null"', recorded: '"recorded"?' })[key] ?? `"${key}"`).join(', ');
+  assert.ok(page.includes(`In router, upgrade says { ${shape} }`), shape);
+  assert.match(page, /recorded is the version the install record names, absent when it names none/);
+  // The refusal's reason with refusals: the upgrade action's alone.
+  assert.match(page, /An upgrade refusal also carries its reason, \{ "refused": \{ "code", "message", "reason" \} \}/);
+  assert.match(page, /a refusal is a 200 \{ "refused": \{ "code", "message" \} \} with AWS's codes/);
+});

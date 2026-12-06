@@ -386,7 +386,12 @@ export function occurrenceAt(s, t, { joinMinutes } = {}) {
   for (let day = today - plan.lookback; day <= today; day++) near.push(...occurrencesOn(plan, day));
   const active = near.filter((o) => o.start <= t && t < o.end);
   if (!active.length) return null;
-  const { kind, window, start } = active.reduce((a, b) => (b.start > a.start ? b : a));
+  const latest = active.reduce((a, b) => (b.start > a.start ? b : a));
+  const { kind } = latest;
+  // The id is the last start of this kind inside the occurrence: one that already ended there (a shorter window inside a longer
+  // one) keeps it, so the id never goes back to an earlier start and the occurrence is not applied a second time.
+  const { window, start } = near.filter((o) => o.kind === kind && o.start > latest.start && o.start <= t)
+    .reduce((a, b) => (b.start > a.start ? b : a), latest);
   const same = active.filter((o) => o.kind === kind);
   let end = same.reduce((latest, o) => Math.max(latest, o.end), 0);
   let endKnown = true;
@@ -406,6 +411,14 @@ export function occurrenceAt(s, t, { joinMinutes } = {}) {
     kind, window, id: `${window}@${iso(start)}`, start, end, ...(endKnown ? {} : { endKnown: false }),
     ...(kind === 'nap' ? { wake: same.some((o) => o.wake === 'never') ? 'never' : 'header' } : {}),
   };
+}
+
+// Whether the occurrence recorded as applied (`scheduleApplied`, an occurrence's id) is this one. An id is its window's index
+// and its start; the start alone tells: removing or reordering windows shifts the indexes of an occurrence in progress, and
+// that must not apply it again.
+export function sameOccurrence(appliedId, occurrence) {
+  if (typeof appliedId !== 'string' || !occurrence) return false;
+  return appliedId === occurrence.id || appliedId.slice(appliedId.indexOf('@')) === occurrence.id.slice(occurrence.id.indexOf('@'));
 }
 
 // Where the union of a kind's occurrences ends: an end that another occurrence of that kind holds (including one starting

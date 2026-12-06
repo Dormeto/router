@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  awakeStartWithin, isJoinMinutes, JOIN_DEFAULT_MINUTES, localTime, napEndHeader, napEndOf, nextEvents, normalizeSchedule, occurrenceAt, resolveJoin, scheduleProblems,
+  awakeStartWithin, isJoinMinutes, JOIN_DEFAULT_MINUTES, localTime, napEndHeader, napEndOf, nextEvents, normalizeSchedule, occurrenceAt, resolveJoin, sameOccurrence, scheduleProblems,
 } from '../src/lib/schedule.mjs';
 
 const t = (text) => Date.parse(text);
@@ -350,4 +350,33 @@ test('a weekly schedule stays cheap with the default', () => {
   within(1000, () => {
     for (let i = 0; i < 1000; i++) occurrenceAt(s, t('2027-01-05T23:00:00Z') + i * 300_000);
   }, '1000 occurrenceAt');
+});
+
+// Found by the 2026-11-01 review: the id went back to the first window's when a shorter, later one ended inside it, so the
+// occurrence applied again and undid a manual nap or wake taken in between.
+test('an occurrence\'s id never goes back: a later window of the same kind that ended inside the first keeps the id', () => {
+  const s = utc([awake(['mon'], '08:00', '12:00'), awake(['mon'], '09:00', '10:00')]);
+  assert.equal(occurrenceAt(s, MONDAY('08:30')).id, '0@2026-10-19T08:00:00.000Z');
+  assert.equal(occurrenceAt(s, MONDAY('09:30')).id, '1@2026-10-19T09:00:00.000Z');
+  assert.deepEqual(shown(occurrenceAt(s, MONDAY('10:30'))), {
+    kind: 'awake', window: 1, id: '1@2026-10-19T09:00:00.000Z', start: '2026-10-19T09:00:00.000Z', end: '2026-10-19T12:00:00.000Z',
+  });
+  // A window of the other kind that ended inside it is another matter: its end hands back to the first, which applies again.
+  const mixed = utc([awake(['mon'], '08:00', '12:00'), nap(['mon'], '09:00', '10:00')]);
+  assert.equal(occurrenceAt(mixed, MONDAY('09:30')).id, '1@2026-10-19T09:00:00.000Z');
+  assert.equal(occurrenceAt(mixed, MONDAY('10:30')).id, '0@2026-10-19T08:00:00.000Z');
+  // And an ended window of the same kind from before the other kind's does not hide that hand-back.
+  const three = utc([awake(['mon'], '08:00', '12:00'), awake(['mon'], '09:00', '09:30'), nap(['mon'], '09:15', '09:45')]);
+  assert.equal(occurrenceAt(three, MONDAY('09:20')).id, '2@2026-10-19T09:15:00.000Z');
+  assert.notEqual(occurrenceAt(three, MONDAY('10:00')).id, '2@2026-10-19T09:15:00.000Z');
+  assert.equal(occurrenceAt(three, MONDAY('10:00')).kind, 'awake');
+});
+
+test('an applied occurrence is the same one whatever its window\'s index became: a removal or a reorder shifts indexes, not starts', () => {
+  const o = occurrenceAt(utc([awake(['mon'], '08:00', '12:00')]), MONDAY('09:00'));
+  assert.equal(sameOccurrence('0@2026-10-19T08:00:00.000Z', o), true);
+  assert.equal(sameOccurrence('3@2026-10-19T08:00:00.000Z', o), true, 'its window was fourth when it was applied');
+  assert.equal(sameOccurrence('0@2026-10-18T08:00:00.000Z', o), false);
+  assert.equal(sameOccurrence(undefined, o), false);
+  assert.equal(sameOccurrence('0@2026-10-19T08:00:00.000Z', null), false);
 });

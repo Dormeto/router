@@ -21,7 +21,7 @@
 // `end(applied, t)` after every workload's (Google Cloud's caps), which records the occurrences of the naps it asks and sets their
 // outcomes.
 import { STATES } from './state.mjs';
-import { awakeStartWithin, CLOSE_START_MS, maintenanceDue, occurrenceAt, resolveJoin, withoutEnded } from './schedule.mjs';
+import { awakeStartWithin, CLOSE_START_MS, maintenanceDue, occurrenceAt, resolveJoin, sameOccurrence, withoutEnded } from './schedule.mjs';
 
 const ANY_STATE = Object.values(STATES);
 
@@ -112,7 +112,7 @@ export function createScheduleCheck({ store, wake, pendingWake, wakeRecords = fa
     if (!occurrence && !schedule.maxNapDays) return null;
     const run = await store.getRun(workloadId);
     if (!run) return null;
-    const pending = occurrence && run.scheduleApplied !== occurrence.id ? occurrence : null;
+    const pending = occurrence && !sameOccurrence(run.scheduleApplied, occurrence) ? occurrence : null;
     const asleep = run.state === STATES.ASLEEP || run.state === STATES.FAILED;
     if (pending?.kind === 'awake' && (asleep || run.state === STATES.NAPPING)) {
       if (holds.keptAsleep(workloadId)) return 'held by a keepAsleep pause';

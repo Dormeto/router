@@ -236,6 +236,32 @@ test('a manager\'s nap inside an awake window stays napped until the next occurr
   assert.deepEqual(s.causes().at(-1), [STATES.WAKING, 'schedule']);
 });
 
+test('a manager\'s nap stays napped when a shorter awake window ends inside the first', async () => {
+  const LUNCH = { kind: 'awake', days: WEEKDAYS, start: '09:00', end: '10:00' };
+  const s = setup({ run: { state: STATES.AWAKE, awakeSince: 1 }, schedule: stored({ windows: [OFFICE, LUNCH] }) });
+  await s.checkAt('19T09:00');
+  assert.equal(s.store.state.run.scheduleApplied, occurrence(1, '19T09:00'));
+  s.clock.advance(at('19T09:30') - s.clock.now());
+  assert.deepEqual(await s.handler({ action: 'request-nap', workloadId: 'demo', by: 'ops@example.com' }), { requested: true });
+  await s.deliver(s.queued.at(-1));
+  assert.equal(s.store.state.run.state, STATES.ASLEEP);
+  await s.checkAt('19T10:05');
+  assert.equal(s.wakes(), 0, 'the shorter window ended: nothing starts, nothing applies');
+});
+
+test('a manager\'s nap stays napped when a window listed before the applied one is removed: the index shifts, the occurrence is the same', async () => {
+  const s = setup({ run: { state: STATES.ASLEEP }, schedule: stored({ windows: [NIGHT, OFFICE] }) });
+  await s.checkAt('19T08:00');
+  assert.equal(s.wakes(), 1);
+  assert.equal(s.store.state.run.scheduleApplied, occurrence(1, '19T08:00'));
+  s.putAsleep();
+  s.store.state.schedules.demo = stored({ windows: [OFFICE] });
+  await s.checkAt('19T10:05');
+  assert.equal(s.wakes(), 1, 'no second wake');
+  await s.checkAt('20T08:00');
+  assert.equal(s.wakes(), 2);
+});
+
 test('pauses that cannot be read hold the scheduled wakes until a check reads them', async () => {
   const s = setup({ run: { state: STATES.ASLEEP }, schedule: stored({ windows: [OFFICE] }) });
   const { listPauses } = s.wrapped;

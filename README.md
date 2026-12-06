@@ -142,7 +142,9 @@ once its idle window has passed (unless paused), so a failure never keeps paying
 **State history (router 0.26.0):** each state change dates the run (`stateAt`, in summaries and the status) with the
 instant of its `Workload state changed` event, and an event of a nap or a wake asked from the manager says who (`by`).
 The manager keeps the history from these events and fills a lost one from the next check (the same instant names the
-same transition); the router keeps none.
+same transition); the router keeps none. Each state change is also logged by the function that wrote it, the controller
+or the waker, as a `StateChanged` line with the event's fields without the tags, then `router` and `region`, with or
+without a manager: the line Google Cloud's router logs, which adds its `project` (Not released yet: router 0.45.0).
 
 **Refusals and reports (router 0.37.0):** a request the controller refuses (a workload Terraform wrote, one not
 configured, a bad name, tags or pause) is an answer, `{ refused: { code, message } }`, for a caller that sends

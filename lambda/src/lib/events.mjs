@@ -93,8 +93,10 @@ export const stateChange = ({ workloadId, from, to, at, wakeId, cause, by, event
 // A transition waits this long at most for its publish: the waker's transitions are on the path of a wake.
 export const PUBLISH_BUDGET_MS = 1000;
 
-// The store, with every successful state transition published (controller and waker): one place, none missed.
-export function withTransitionEvents(store, publisher, { now = Date.now, log = null, budgetMs = PUBLISH_BUDGET_MS } = {}) {
+// The store, with every successful state transition logged and published (controller and waker): one place, none missed.
+// The line is `StateChanged`, as Google Cloud's router logs it (gcp/src/controller-core.mjs): the change, then `router`
+// ({ name, region }) as its name and region. It is written before the publish, whatever the publish does.
+export function withTransitionEvents(store, publisher, { now = Date.now, log = null, budgetMs = PUBLISH_BUDGET_MS, router = null } = {}) {
   const tagged = async (workloadId, change) => ({ ...change, tags: (await store.getConfig?.(workloadId).catch(() => null))?.tags ?? {} });
   return Object.assign(Object.create(store), store, {
     // spec.cause (what started a wake or a nap, or ended one early), spec.by (who asked it from the manager, R8) and
@@ -107,6 +109,7 @@ export function withTransitionEvents(store, publisher, { now = Date.now, log = n
       if (next && to) {
         const from = typeof spec.cond?.state === 'string' ? spec.cond.state : null;
         const change = stateChange({ workloadId, from, to, at, wakeId: spec.set.wakeId, cause, by, event });
+        log?.info('StateChanged', { ...change, ...(router ? { router: router.name, region: router.region } : {}) });
         let timer;
         const slow = new Promise((resolve) => { timer = setTimeout(() => resolve('slow'), budgetMs); });
         try {

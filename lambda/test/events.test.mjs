@@ -137,6 +137,36 @@ test('a state change carries the workload\'s tags ({} without), for the manager\
   assert.deepEqual(published.at(-1).tags, {}, 'an unreadable configuration never holds the event back');
 });
 
+// The line Google Cloud's router logs at every transition (gcp/src/controller-core.mjs), AWS's too (the review's R24).
+test('every state change is logged as StateChanged: the change as the event says it, without the tags, and which router', async () => {
+  const log = logs();
+  let next = { state: 'FAILED' };
+  const store = { transition: async () => next, getConfig: async () => ({ tags: { team: 'payments' } }) };
+  const failure = { kind: 'capacity', backend: 'rds:dmt-dev-demo-rds', message: 'no capacity', at: 1 };
+  const wrapped = withTransitionEvents(store, { stateChanged: async () => {} }, { now: () => Date.UTC(2026, 9, 8, 12), log, router: ROUTER });
+  await wrapped.transition('a', { cond: { state: 'WAKING', wakeId: 'w1' }, set: { state: 'FAILED' }, cause: 'wake-failed', by: 'ana', event: { wakeId: 'w1', failure } });
+  assert.deepEqual(log.lines, [['info', 'StateChanged', {
+    workloadId: 'a', from: 'WAKING', to: 'FAILED', at: '2026-10-08T12:00:00.000Z', cause: 'wake-failed', by: 'ana', wakeId: 'w1', failure, router: 'dmtr-dev', region: 'eu-west-3',
+  }]]);
+  await wrapped.transition('a', { cond: { state: 'FAILED' }, set: { holders: 2 } });
+  next = null;
+  await wrapped.transition('a', { cond: { state: 'ASLEEP' }, set: { state: 'WAKING' } });
+  assert.equal(log.lines.length, 1, 'no state change, or the condition failed: no line');
+});
+
+test('StateChanged is logged whatever the publish does: no bus, a failing publish', async () => {
+  const store = { transition: async (id, spec) => ({ state: spec.set.state }) };
+  const off = logs();
+  await withTransitionEvents(store, createPublisher({ events: fakeEvents(), busArn: '', router: ROUTER, log: off }), { now: () => 0, log: off, router: ROUTER })
+    .transition('a', { cond: { state: 'ASLEEP' }, set: { state: 'WAKING', wakeId: 'w1' }, cause: 'request' });
+  assert.deepEqual(off.lines, [['info', 'StateChanged', { workloadId: 'a', from: 'ASLEEP', to: 'WAKING', at: '1970-01-01T00:00:00.000Z', wakeId: 'w1', cause: 'request', router: 'dmtr-dev', region: 'eu-west-3' }]]);
+  const failing = logs();
+  await withTransitionEvents(store, { stateChanged: async () => { throw new Error('boom'); } }, { now: () => 0, log: failing, router: ROUTER }).transition('a', { cond: { state: 'ASLEEP' }, set: { state: 'WAKING' } });
+  assert.deepEqual(failing.lines.map(([level, event]) => [level, event]), [['info', 'StateChanged'], ['warn', 'PublishFailed']]);
+  // No logger (a test's store): the transition goes on.
+  assert.deepEqual(await withTransitionEvents(store, { stateChanged: async () => {} }, { now: () => 0 }).transition('a', { cond: { state: 'ASLEEP' }, set: { state: 'WAKING' } }), { state: 'WAKING' });
+});
+
 // A report after an onboarding (vision refusals design §2): the workload's row alone, never the router's state.
 test('a workload listed is one entry: the router, when and its row; a failed publish is logged, never thrown', async () => {
   for (const fail of [null, 'throw']) {

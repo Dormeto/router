@@ -55,7 +55,7 @@ const publisher = createPublisher({
   events: createEvents(), busArn: process.env.DMT_MANAGER_BUS, log: logger,
   router: { region: process.env.AWS_REGION, name: (process.env.DMT_TG_PREFIX ?? '').replace(/-$/, ''), version: process.env.DMT_VERSION, build: process.env.DMT_BUILD },
 });
-const store = withTransitionEvents(createStore({ dynamo: createDynamo(), table: process.env.DMT_TABLE }), publisher, { log: logger });
+const store = withTransitionEvents(createStore({ dynamo: createDynamo(), table: process.env.DMT_TABLE }), publisher, { log: logger, router: { name: (process.env.DMT_TG_PREFIX ?? '').replace(/-$/, ''), region: process.env.AWS_REGION } });
 // IP reputation lists of the router (Terraform ip_lists), downloaded by the controller.
 const lists = parseLists(process.env.DMT_IP_LISTS, (error) => logger.error('IpListsUnreadable', { error }));
 // The manager's lists (R6b): its catalog, manifests and data, read from its bucket; the router's own lists win on a name.

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { FORMAT } from '../../lambda/src/lib/ip-lists.mjs';
+import { withTransitionEvents } from '../../lambda/src/lib/events.mjs';
 import { STATES } from '../../lambda/src/lib/state.mjs';
 import { fakeClock, fakeStore } from '../../lambda/test/fakes.mjs';
 import { createController, PauseRefused } from '../src/controller-core.mjs';
@@ -5961,6 +5962,21 @@ test('a wake to AWAKE hands the store its wakeId and duration for the event; the
   const line = t.logged('StateChanged').find((l) => l.to === STATES.AWAKE);
   assert.deepEqual([line.router, line.region, line.project], ['dmtr-europe-west1', 'europe-west1', 'p']);
   assert.equal(line.at, new Date(t.run().stateAt ?? t.clock.now()).toISOString());
+});
+
+// One line for both clouds (the review's R24): AWS's router logs the same change with the same names, where its state is written.
+test('the StateChanged line has the same fields on both routers, Google Cloud adding its project', async () => {
+  const t = setup({ run: waking(START - 5000), vms: { 'vm-a': { status: 'TERMINATED' } }, map: asleepMap() });
+  await t.controller.wake('demo', 'w1');
+  const google = t.logged('StateChanged').find((l) => l.to === STATES.AWAKE);
+  const lines = [];
+  const aws = withTransitionEvents({ transition: async (id, spec) => ({ state: spec.set.state }) }, { stateChanged: async () => {} }, {
+    now: () => Date.parse(google.at), log: { info: (event, fields) => lines.push({ event, ...fields }), warn() {} }, router: { name: google.router, region: google.region },
+  });
+  const { level, event, project, ...shared } = google;
+  await aws.transition('demo', { cond: { state: google.from }, set: { state: google.to }, cause: google.cause, event: { wakeId: google.wakeId, durationMs: google.durationMs } });
+  assert.equal(project, 'p');
+  assert.deepEqual(lines, [{ event: 'StateChanged', ...shared }]);
 });
 
 test('a wake to FAILED hands the store its failure with an ISO `at`, and the log carries it', async () => {

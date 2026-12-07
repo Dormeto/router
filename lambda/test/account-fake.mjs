@@ -342,6 +342,13 @@ export function fakeAccount() {
       run.version = (run.version ?? 0) + 1;
       return structuredClone(run);
     },
+    async releaseOffboarding(id, at) {
+      call('releaseOffboarding');
+      const run = items.get(`${id}/RUN`);
+      if (run?.offboardingAt !== at) return false;
+      delete run.offboardingAt;
+      return true;
+    },
     async deleteWorkload(id) { call('deleteWorkload'); for (const k of [...items.keys()]) if (k.startsWith(`${id}/`)) items.delete(k); },
     async putDrift(id, event) { call('putDrift'); items.set(`${id}/DRIFT#${event.at}#${items.size}`, structuredClone(event)); },
     async listDrift(id) { return [...items].filter(([k]) => k.startsWith(`${id}/DRIFT#`)).map(([, v]) => structuredClone(v)).reverse(); },

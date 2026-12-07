@@ -324,6 +324,7 @@ test('a wake the last look finds when the offboarding had nothing to remove is s
     return true;
   });
   assert.notEqual(await read(id), null);
+  assert.equal('offboardingAt' in s.a.items.get(`${id}/RUN`), false, 'refused with nothing changed: its claim is given back');
 });
 
 test('a workload a wake brought up while the instrumentation went is offboarded with nothing named as left', async () => {
@@ -352,6 +353,40 @@ test('a forced offboarding a step of which fails keeps the stored items and its 
   const again = await s.onboarding.offboard({ workloadId: 'shop', by: 'ops', force: true });
   assert.deepEqual([again.left, again.notGivenBack], [[KINDS.instance.left], [KINDS.instance.sentence]]);
   assertGone(s);
+});
+
+// --- The claim goes with an offboarding that changed nothing ----------------------------------------------------------------------------
+
+test('a forced offboarding that fails before it changed anything gives its claim back: the workload, intact, is the check\'s again', async () => {
+  const s = setup();
+  await down(s, { records: [KINDS.instance.record] });
+  // The first read of the cleaning, before any step: throttled.
+  s.a.state.fail.describeTargetGroups = Object.assign(new Error('Rate exceeded'), { name: 'Throttling' });
+  await assert.rejects(s.onboarding.offboard({ workloadId: 'shop', by: 'ops', force: true }), (err) => {
+    assert.deepEqual([err instanceof Refusal, err.message], [false, 'Rate exceeded']);
+    return true;
+  });
+  assert.deepEqual(s.a.state.calls.filter((c) => !c.startsWith('describe')), ['putPause', 'transition', 'releaseOffboarding']);
+  assert.equal('offboardingAt' in s.a.items.get('shop/RUN'), false);
+  assert.equal(shadows(s.a).length, 2, 'intact');
+  // Asked again, it goes through.
+  assert.deepEqual((await s.onboarding.offboard({ workloadId: 'shop', by: 'ops', force: true })).left, [KINDS.instance.left]);
+});
+
+test('the claim is given back only when it is this offboarding\'s, and a give-back that fails changes nothing of the answer: the claim then lapses by itself', async () => {
+  const s = setup();
+  await down(s, { records: [KINDS.instance.record] });
+  // Another offboarding's claim (a newer one): left.
+  s.a.items.get('shop/RUN').offboardingAt = NOW + 5;
+  assert.equal(await s.a.store.releaseOffboarding('shop', NOW), false);
+  assert.equal(s.a.items.get('shop/RUN').offboardingAt, NOW + 5);
+  assert.equal(await s.a.store.releaseOffboarding('gone', NOW), false);
+  // The give-back itself fails: the offboarding's own error is the answer, and a warning says the claim is kept.
+  s.a.state.fail.describeTargetGroups = new Error('Rate exceeded');
+  s.a.store.releaseOffboarding = async () => { throw new Error('slow down'); };
+  await assert.rejects(s.onboarding.offboard({ workloadId: 'shop', by: 'ops', force: true }), { message: 'Rate exceeded' });
+  assert.deepEqual(s.logs.filter(([, event]) => event === 'OffboardClaimKept').map(([level, , d]) => [level, d]), [['warn', { workloadId: 'shop', error: 'slow down' }]]);
+  assert.equal(s.a.items.get('shop/RUN').offboardingAt, NOW);
 });
 
 // --- A standalone workload ------------------------------------------------------------------------------------------------------------
@@ -479,6 +514,10 @@ test('the README says the forced offboarding: its field, its answer, each backen
     busyText('<id>', '<WAKING or NAPPING>'),
     `offboard of <id> incomplete: workload configuration: ${keptText('WAKING', ['<the steps done>'])}`,
     'A refusal always means that nothing was changed but the offboarding pause',
+    'a forced one first writes the offboarding pause, which stays when the request is then refused',
+    'that pause aborts a nap that is still draining at its commit point: the workload is then awake again, paused',
+    'Then, before it removes anything, a forced offboarding claims the run for the state it read',
+    'The claim is removed when the offboarding ends having changed nothing',
     `for ${OFFBOARD_HOLD_MS / 60_000} minutes`,
     'offboardingAt',
     ...Object.values(KINDS).map((kind) => kind.sentence),

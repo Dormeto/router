@@ -617,13 +617,21 @@ Without `force`, nothing changes: a workload that is not awake is refused in the
 with `force` as without. With `force`, an awake workload is offboarded as without it (`{ steps }`), and so is a
 standalone workload whose resource is gone. A wake or a nap in flight is refused even with `force` (`conflict`: `cannot
 offboard <id>: it is <WAKING or NAPPING>, try again once it is done`): the controller would write the route after the
-rules were given back, and start or stop backends the answer had named. It ends by itself, and the check ends one whose
-invocation stopped. Google Cloud's forced offboarding goes through in these two states.
+rules were given back, and start or stop backends the answer had named. Google Cloud's forced offboarding goes through
+in these two states.
 
-Before it changes anything, a forced offboarding claims the run for the state it read (`offboardingAt`; a run whose
-state changed since is refused, `conflict`). The check then leaves the claimed workload alone for 10 minutes: it is not
-woken for its rules, which are no longer instrumented, no route is repaired, no state is inferred from its backends,
-and a failed one is neither retried nor released.
+Like the plain offboarding, a forced one first writes the `offboarding` pause, which stays when the request is then
+refused: no nap starts meanwhile, and the workload stays paused until it is offboarded, or its pause replaced or
+removed. For a refused `NAPPING`, that pause aborts a nap that is still draining at its commit point: the workload is
+then awake again, paused, and offboarding it again is a plain offboarding. A nap already stopping its backends ends
+`ASLEEP` or `FAILED`, a wake `AWAKE` or `FAILED`, and the check ends one whose invocation stopped: ask again then.
+
+Then, before it removes anything, a forced offboarding claims the run for the state it read (`offboardingAt`; a run
+whose state changed since is refused, `conflict`). The check then leaves the claimed workload alone for 10 minutes: it
+is not woken for its rules, which are no longer instrumented, no route is repaired, no state is inferred from its
+backends, and a failed one is neither retried nor released. The claim is removed when the offboarding ends having
+changed nothing (a refusal, AWS throttling its first reads), so the check has the intact workload again; one that ends
+half done keeps it, until it is finished or the 10 minutes have passed.
 The run is read again before the stored items go, since a request still starts a wake until the switch is given back.
 A wake found then leaves the offboarding incomplete: a Lambda error for every caller, never a refusal, because the
 rules, the waker target group and the tags are already gone (`offboard of <id> incomplete: workload configuration: kept,

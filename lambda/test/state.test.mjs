@@ -130,6 +130,22 @@ test('store hibernated: a run offboarded meanwhile is not recorded, never recrea
   await assert.rejects(createStore({ dynamo: throttled, table: 't' }).setHibernated('demo', { ids: [], at: 5 }), /slow down/);
 });
 
+test('store releaseOffboarding removes the claim of a forced offboarding only when it is that one: another claim, no claim or no run is left, with no error; other errors throw', async () => {
+  const dynamo = fakeDynamo({ updateItem: async () => ({}) });
+  assert.equal(await createStore({ dynamo, table: 't' }).releaseOffboarding('demo', 1_700_000_000_000), true);
+  const [, input] = dynamo.calls[0];
+  assert.deepEqual(input.Key, { pk: { S: 'WL#demo' }, sk: { S: 'RUN' } });
+  assert.equal(input.UpdateExpression, 'REMOVE #offboardingAt');
+  assert.equal(input.ConditionExpression, '#offboardingAt = :at');
+  assert.deepEqual(input.ExpressionAttributeNames, { '#offboardingAt': 'offboardingAt' });
+  assert.deepEqual(input.ExpressionAttributeValues, { ':at': { N: '1700000000000' } });
+  const conditional = Object.assign(new Error('The conditional request failed'), { name: 'ConditionalCheckFailedException' });
+  const other = fakeDynamo({ updateItem: async () => { throw conditional; } });
+  assert.equal(await createStore({ dynamo: other, table: 't' }).releaseOffboarding('demo', 5), false);
+  const throttled = fakeDynamo({ updateItem: async () => { throw Object.assign(new Error('slow down'), { name: 'ThrottlingException' }); } });
+  await assert.rejects(createStore({ dynamo: throttled, table: 't' }).releaseOffboarding('demo', 5), /slow down/);
+});
+
 test('store pendingWake and holder updates are conditional', async () => {
   const outcomes = [{}, Object.assign(new Error('c'), { name: 'ConditionalCheckFailedException' })];
   const dynamo = fakeDynamo({ updateItem: async () => { const o = outcomes.shift() ?? {}; if (o instanceof Error) throw o; return o; } });

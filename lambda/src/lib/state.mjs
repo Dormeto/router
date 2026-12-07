@@ -640,6 +640,19 @@ export function createStore({ dynamo, table, now = Date.now, log = null }) {
       })) !== null;
     },
 
+    // The claim of a forced offboarding (lib/forced-offboard.mjs) removed when it is still that offboarding's: false when the run has
+    // another claim, none, or is gone.
+    async releaseOffboarding(workloadId, at) {
+      return (await update({
+        TableName: table,
+        Key: itemKey(workloadId, 'RUN'),
+        UpdateExpression: 'REMOVE #offboardingAt',
+        ConditionExpression: '#offboardingAt = :at',
+        ExpressionAttributeNames: { '#offboardingAt': 'offboardingAt' },
+        ExpressionAttributeValues: { ':at': { N: String(at) } },
+      })) !== null;
+    },
+
     async setPendingWake(workloadId) {
       const out = await update({
         TableName: table,

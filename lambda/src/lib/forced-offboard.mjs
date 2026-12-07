@@ -17,7 +17,8 @@ export const keptText = (state, done) => `kept, it is ${state}: a ${state === 'N
 
 // The claim a forced offboarding puts on the run, `offboardingAt`: while it holds, the check leaves the workload alone (no wake for
 // its rules, which are no longer instrumented, no route repaired, no state inferred from its backends). It holds twice the onboarder's
-// time, then the check goes on as before for an offboarding nothing finished.
+// time, then the check goes on as before for an offboarding nothing finished. An offboarding that ends having changed nothing removes
+// its own claim (the store's releaseOffboarding).
 export const OFFBOARD_HOLD_MS = 600_000;
 export const beingOffboarded = (run, now) => (run?.offboardingAt ?? 0) > now - OFFBOARD_HOLD_MS;
 

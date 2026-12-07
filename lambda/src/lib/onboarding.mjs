@@ -1099,10 +1099,14 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
   async function offboardForced(workloadId, cfg, run, by) {
     if (BUSY_STATES.includes(run.state)) throw new Refusal('conflict', busyText(workloadId, run.state));
     // Claimed on its run, for the state read: the check then leaves it alone, and a wake or a nap that started since the read is seen.
-    if (!(await store.transition(workloadId, { cond: { state: run.state }, set: { offboardingAt: now() } }))) {
+    const claim = now();
+    if (!(await store.transition(workloadId, { cond: { state: run.state }, set: { offboardingAt: claim } }))) {
       const moved = (await store.getRun(workloadId))?.state;
       throw new Refusal('conflict', BUSY_STATES.includes(moved) ? busyText(workloadId, moved) : `cannot offboard ${workloadId}: it is no longer ${run.state} but ${moved ?? 'gone'}, try again`);
     }
+    // The claim goes with an offboarding that ends having changed nothing (its own claim only; at best: one left lapses by itself), so
+    // the check has the intact workload again. One that ends half done keeps it.
+    const unclaim = () => store.releaseOffboarding(workloadId, claim).catch((err) => log.warn('OffboardClaimKept', { workloadId, error: err.message }));
     const replicas = cfg?.kubernetes ? await giveBackReplicas(run) : null;
     // A wake still starts at a request until the switch is given back, and at the manager's word: the run is read again once the
     // instrumentation is gone, before the stored items go. A wake in flight keeps them; a workload it brought up has nothing left down.
@@ -1110,13 +1114,20 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
     const steps = [...(replicas ? [replicas.step] : []), ...await cleaned(workloadId, cfg, async () => {
       state = (await store.getRun(workloadId))?.state ?? state;
       if (BUSY_STATES.includes(state)) throw new Error(`it is ${state}`);
+    }).catch(async (err) => {
+      // The cleaning's reads before its first step (AWS throttling them): nothing removed yet.
+      if (!replicas || replicas.step.status === 'skipped') await unclaim();
+      throw err;
     })];
     const said = () => steps.map((s) => `${s.name} ${s.status}`);
     if (BUSY_STATES.includes(state)) {
       // What this offboarding did before it saw the transition. Nothing: a refusal, which changes nothing. Else the offboarding is left
       // incomplete, a failure for every caller, saying what is done and that asking again finishes it (the stored items name the rest).
-      const done = [...(replicas?.given.length && replicas.step.status !== 'done' ? [replicas.step.name] : []), ...steps.filter((s) => s.status === 'done').map((s) => s.name)];
-      if (!done.length) throw new Refusal('conflict', busyText(workloadId, state));
+      const done = [...(replicas?.step.status === 'failed' ? [`${replicas.step.name} (in part)`] : []), ...steps.filter((s) => s.status === 'done').map((s) => s.name)];
+      if (!done.length) {
+        await unclaim();
+        throw new Refusal('conflict', busyText(workloadId, state));
+      }
       steps.at(-1).detail = keptText(state, done);
       log.info('Offboarded', { workloadId, by, steps: said() });
       throw incomplete(workloadId, [steps.at(-1)]);

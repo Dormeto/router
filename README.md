@@ -149,7 +149,7 @@ without a manager: the line Google Cloud's router logs, which adds its `project`
 **Refusals and reports (router 0.37.0):** a request the controller refuses (a workload Terraform wrote, one not
 configured, a bad name, tags or pause) is an answer, `{ refused: { code, message } }`, for a caller that sends
 `refusals: true`, as the manager does: it no longer counts as a Lambda error in the router's health. Without the flag
-it is thrown as before. After an onboarding, the manager asks for the workload's row (`report`): the router publishes it
+it is thrown as before. The onboarder answers its own the same way (**The onboarder's refusals**, below). After an onboarding, the manager asks for the workload's row (`report`): the router publishes it
 as a `Workload listed` event, so the workload shows in the manager at once instead of at the next check.
 
 **What a nap stops (router 0.27.0):** before stopping, a nap describes its backends by what prices them — EC2 instance
@@ -505,6 +505,32 @@ workload written by the `workload` module is refused (remove the module instead)
 0.42.0) is onboarded from its resource: `preview` and `onboard` take `resourceArn` in place of `targetGroupArn`,
 and tag the resource and its databases; the reasons a resource cannot be one are on
 [its page](docs/scenarios/standalone.md#what-can-be-standalone).
+
+**The onboarder's refusals.** Not released yet: router 0.46.0. The onboarder's refusals are answers too,
+`{ refused: { code, message } }`, for a caller that sends `refusals: true`, which every manager from 0.22.0 sends with
+each synchronous call and reads back as the error of before, with its code. Without the flag, or with a value that is
+not `true`, a refusal is thrown as before: a Lambda error with the same words. The codes are the controller's:
+
+- `invalid` (an onboarding its preview refuses, in the words `cannot onboard <id>: <the problems>`; a database that
+  does not exist; a `databases` entry without an `id`);
+- `conflict` (the workload, its target group or its resource is another workload already; an offboarding of a workload
+  Terraform wrote, or of one that is not awake);
+- `unsupported` (`unknown action: <name>`).
+
+`not_found` is not used: offboarding a workload the router does not know finds nothing to do, as before. A preview's
+`problems` stay an answer (`ok: false`), never a refusal. A failure is no refusal and stays a Lambda error, whatever
+the flag: AWS's own errors (throttling, a right the role or `DmtRouterBoundary` lacks, the Amazon Cognito rule below),
+a Kubernetes switch the load balancer did not apply, an onboarding stopped by one of these (`cannot onboard <id>: …
+(undone)`), one whose undo is incomplete, and an offboarding left incomplete (`offboard of <id> incomplete: …`). A
+refusal answered is no error of the onboarder function (its Lambda `Errors` metric); the router's health never counted
+the onboarder's errors: it reads the controller's and the waker's.
+
+A `databases` entry names its database, `{ kind, id }`: `kind` is `rds-instance` (also when left out) or
+`rds-cluster`, `id` its identifier. An entry without an `id` is refused at `preview` and at `onboard`
+(`invalid`: `databases: an entry needs an id: the RDS instance or cluster identifier`), and `databases` that is not a
+list too (`databases: must be a list of { kind, id } entries`), with the flag or without. Before, RDS answered every
+instance of the region for such an entry and the onboarder took the first as the companion; the manager's API has
+refused one since manager 0.24.0. Offboarding still untags what an earlier onboarding tagged that way.
 
 **Workload tags (router 0.30.0):** Dormeto's own labels on a workload, key and value (`team = payments`, `env = staging`),
 never AWS tags: the manager groups workloads and grants access by them. At most 50 per workload; a key of 1 to 128

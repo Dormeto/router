@@ -44,11 +44,6 @@ export async function handler(event) {
   }
   // One event at a time (routers before 0.22.0: the rule targets the onboarder).
   if (event?.['detail-type'] === 'AWS API Call via CloudTrail') return onboarding.repairAll({ by: `event:${event.detail?.eventName ?? 'unknown'}`, detail: event.detail ?? {} });
-  switch (event?.action) {
-    case 'preview': return onboarding.preview(event);
-    case 'onboard': return onboarding.onboard(event);
-    case 'offboard': return onboarding.offboard(event);
-    case 'repair': return onboarding.repair(event);
-    default: throw new Error(`unknown action: ${event?.action}`);
-  }
+  // The manager's actions: preview, onboard, offboard and repair, a refusal answered to a caller that reads them (refusals: true).
+  return onboarding.act(event);
 }

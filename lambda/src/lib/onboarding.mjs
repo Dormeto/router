@@ -14,6 +14,7 @@ import { healthyCount } from './instances.mjs';
 import { checkRights } from './kube-access.mjs';
 import { IDLE_KEYS, SCALAR_KEYS, STANDALONE_KEYS, defaultsProblems, notForKind, resourceKindOf } from './settings-levels.mjs';
 import { isResourceOf, isStandalone } from './backends.mjs';
+import { Refusal, refused } from './refusal.mjs';
 
 const WORKLOAD_TAG = 'dormeto:workload';
 // Target groups per Application Load Balancer: not adjustable (the waker target group counts once its rule uses it).
@@ -76,6 +77,15 @@ const EKS_NODE_TAG = /^(eks:cluster-name|eks:nodegroup-name|alpha\.eksctl\.io\/c
 const targetGroupName = (arn) => arn.split(':').at(-1).split('/')[1] ?? arn;
 // A workload as the problems name it: its name and id, or its id alone.
 const named = (cfg, id) => (cfg?.name ? `${cfg.name} (${id})` : id);
+
+// A companion database is named: its kind (an instance unless rds-cluster) and its identifier. Without one, RDS answers every
+// instance of the region and the onboarder would take the first: refused, as Google Cloud's `databases` entry without an id.
+const DATABASES_LIST = 'databases: must be a list of { kind, id } entries';
+const DATABASE_ID = 'databases: an entry needs an id: the RDS instance or cluster identifier';
+function checkDatabases(databases) {
+  if (!Array.isArray(databases)) throw new Refusal('invalid', DATABASES_LIST);
+  if (databases.some((d) => typeof d?.id !== 'string' || !d.id)) throw new Refusal('invalid', DATABASE_ID);
+}
 
 const tagsOf = (list = [], key = 'Key', value = 'Value') => Object.fromEntries(list.map((t) => [t[key], t[value]]));
 const chunks = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
@@ -274,7 +284,8 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
     return backends;
   }
 
-  // Companion databases; with `skipMissing`, a database deleted since is left out (offboarding).
+  // Companion databases; with `skipMissing`, a database deleted since is left out (offboarding). One a request names that does not
+  // exist is refused in RDS's words.
   async function databasesOf(list = [], { skipMissing = false } = {}) {
     const found = [];
     for (const { kind, id } of list) {
@@ -287,7 +298,8 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
           found.push({ kind: 'rds-instance', id, arn: db.DBInstanceArn, tags: tagsOf(db.TagList) });
         }
       } catch (err) {
-        if (!(skipMissing && notFound(err, 'DBInstanceNotFoundFault', 'DBClusterNotFoundFault'))) throw err;
+        if (!notFound(err, 'DBInstanceNotFoundFault', 'DBClusterNotFoundFault')) throw err;
+        if (!skipMissing) throw new Refusal('invalid', err.message);
       }
     }
     return found;
@@ -390,7 +402,8 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
     return previewTargetGroup(event, found);
   }
 
-  async function previewTargetGroup({ targetGroupArn, workloadId = targetGroupArn ? workloadIdOf(targetGroupArn) : undefined, name: wanted, settings, databases, kubernetes, tags = {} }, found = {}) {
+  async function previewTargetGroup({ targetGroupArn, workloadId = targetGroupArn ? workloadIdOf(targetGroupArn) : undefined, name: wanted, settings, databases = [], kubernetes, tags = {} }, found = {}) {
+    checkDatabases(databases);
     const problems = [];
     const name = wakerName(workloadId ?? '');
     const named = checkName(wanted);
@@ -407,6 +420,8 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
     if (existing && existing.appTargetGroupArn !== targetGroupArn) problems.push(`workload ${workloadId} already exists with another target group`);
     const owner = configs.find((c) => c.appTargetGroupArn === targetGroupArn && c.workloadId !== workloadId);
     if (owner) problems.push(`the target group is already workload ${owner.workloadId}`);
+    // Another workload has the id or the target group: the onboarding's refusal is a conflict (refusedOnboarding).
+    if ((existing && existing.appTargetGroupArn !== targetGroupArn) || owner) found.exists = true;
 
     const group = await targetGroup(targetGroupArn);
     // The name people see: the one asked for, else the target group's.
@@ -576,7 +591,10 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
 
   // What onboarding the resource would do, and why it cannot (design §2): `{ ok, problems, workloadId, kind, name, tags, resourceArn,
   // resource, databases }`. `found` (onboard) receives the resource and the databases read.
-  async function previewResource({ resourceArn, name: wanted, settings, databases, tags = {} }, found = {}) {
+  async function previewResource({ resourceArn, name: wanted, settings, databases: asked, tags = {} }, found = {}) {
+    // None, as before, when the request sends null.
+    const databases = asked ?? [];
+    checkDatabases(databases);
     const workloadId = workloadIdOf(String(resourceArn));
     const problems = [];
     const checkedName = checkName(wanted);
@@ -595,12 +613,14 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
     const byId = (id) => configs.find((c) => c.workloadId === id);
     const tagged = backend.tags[WORKLOAD_TAG] ?? null;
     result.resource = { kind: backend.kind, id: backend.id, tagged };
-    if (byId(workloadId)) problems.push(`${label} is already onboarded: workload ${named(byId(workloadId), workloadId)}`);
-    else if (tagged && tagged !== workloadId) problems.push(`${label} belongs to workload ${named(byId(tagged), tagged)}`);
+    if (byId(workloadId)) {
+      problems.push(`${label} is already onboarded: workload ${named(byId(workloadId), workloadId)}`);
+      found.exists = true;
+    } else if (tagged && tagged !== workloadId) problems.push(`${label} belongs to workload ${named(byId(tagged), tagged)}`);
     const companionOf = configs.find((c) => c.workloadId !== workloadId && (c.databases ?? []).some((d) => d.kind === backend.kind && d.id === backend.id));
     // Its tag already said whose it is.
     if (companionOf && tagged !== companionOf.workloadId) problems.push(`${label} is a companion of workload ${named(companionOf, companionOf.workloadId)}`);
-    found.databases = await databasesOf(databases ?? []);
+    found.databases = await databasesOf(databases);
     for (const db of found.databases) {
       const dbLabel = `${KIND_TEXT[db.kind]} ${db.id}`;
       const dbTagged = db.tags[WORKLOAD_TAG] ?? null;
@@ -611,12 +631,23 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
     return { ...result, ok: problems.length === 0, problems };
   }
 
+  // An onboarding its preview refuses, with every problem: a conflict when the workload, its target group or its resource is another
+  // workload already (`found.exists`, the preview's), else invalid, as Google Cloud's onboarding refuses (exists, not-eligible).
+  const refusedOnboarding = (workloadId, checked, found) => new Refusal(found.exists ? 'conflict' : 'invalid', `cannot onboard ${workloadId}: ${checked.problems.join('; ')}`);
+
+  // An onboarding that stopped part-way, with what its undo did. A refusal stays one once everything is undone; with something left
+  // behind it is a failure, as any other cause is (AWS's own error, a right the role lacks).
+  function undoneError(workloadId, err, failed) {
+    const message = `cannot onboard ${workloadId}: ${err.message} (${failed.length ? `undo incomplete: ${failed.map((s) => `${s.name}: ${s.detail}`).join('; ')}` : 'undone'})`;
+    return err instanceof Refusal && !failed.length ? new Refusal(err.code, message) : new Error(message);
+  }
+
   // Tag the resource and its databases, write the record and the run (design §5): no waker target group, no rule. Undone when it fails.
   async function onboardResource({ resourceArn, name, settings = {}, databases = [], tags = {}, by }) {
     const found = {};
     const checked = await previewResource({ resourceArn, name, settings, databases, tags }, found);
     const { workloadId } = checked;
-    if (!checked.ok) throw new Error(`cannot onboard ${workloadId}: ${checked.problems.join('; ')}`);
+    if (!checked.ok) throw refusedOnboarding(workloadId, checked, found);
     const steps = [];
     const step = (stepName, done, detail) => steps.push({ name: stepName, status: done ? 'done' : 'skipped', ...(detail ? { detail } : {}) });
     const tagged = [];
@@ -634,7 +665,7 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
         if (owner && owner !== workloadId) {
           // Its tag is the other workload's now: not ours to remove.
           tagged.splice(tagged.findIndex((t) => t.kind === b.kind && t.id === b.id), 1);
-          throw new Error(`${KIND_TEXT[b.kind]} ${b.kind === 'ecs' ? resourceKindOf(b.id)?.id ?? b.id : b.id} belongs to workload ${named(configs.find((c) => c.workloadId === owner), owner)}`);
+          throw new Refusal('invalid', `${KIND_TEXT[b.kind]} ${b.kind === 'ecs' ? resourceKindOf(b.id)?.id ?? b.id : b.id} belongs to workload ${named(configs.find((c) => c.workloadId === owner), owner)}`);
         }
       }
       // A setting sent null is left to the levels, as one not sent.
@@ -652,7 +683,7 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
       const undo = await cleanStandalone(workloadId, { resourceArn, databases, tagged });
       const failed = undo.filter((x) => x.status === 'failed');
       log.warn('OnboardUndone', { workloadId, error: err.message, failed: failed.map((x) => x.name) });
-      throw new Error(`cannot onboard ${workloadId}: ${err.message} (${failed.length ? `undo incomplete: ${failed.map((x) => `${x.name}: ${x.detail}`).join('; ')}` : 'undone'})`);
+      throw undoneError(workloadId, err, failed);
     }
   }
 
@@ -726,7 +757,7 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
     // The backends and databases its preview listed: listed once per onboarding.
     const found = {};
     const checked = await previewTargetGroup({ workloadId, targetGroupArn, name, settings, databases, kubernetes, tags }, found);
-    if (!checked.ok) throw new Error(`cannot onboard ${workloadId}: ${checked.problems.join('; ')}`);
+    if (!checked.ok) throw refusedOnboarding(workloadId, checked, found);
     const steps = [];
     const step = (name, done, detail) => steps.push({ name, status: done ? 'done' : 'skipped', ...(detail ? { detail } : {}) });
     // Only a new workload is undone on a failure, and only once something changed: a failing run on an existing workload
@@ -810,7 +841,7 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
       const undo = await clean(workloadId, targetGroupArn, databases, tagged, kubernetes ? kubernetesConfig(kubernetes) : null);
       const failed = undo.filter((s) => s.status === 'failed');
       log.warn('OnboardUndone', { workloadId, error: err.message, failed: failed.map((s) => s.name) });
-      throw new Error(`cannot onboard ${workloadId}: ${err.message} (${failed.length ? `undo incomplete: ${failed.map((s) => `${s.name}: ${s.detail}`).join('; ')}` : 'undone'})`);
+      throw undoneError(workloadId, err, failed);
     }
   }
 
@@ -1039,7 +1070,7 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
 
   async function offboard({ workloadId, by }) {
     const cfg = await store.getConfig(workloadId);
-    if (cfg && !cfg.source) throw new Error(`cannot offboard ${workloadId}: written by Terraform, remove its workload module instead`);
+    if (cfg && !cfg.source) throw new Refusal('conflict', `cannot offboard ${workloadId}: written by Terraform, remove its workload module instead`);
     const run = await store.getRun(workloadId);
     // Paused first: no nap starts, and a nap already draining aborts at its commit point, while the instrumentation goes.
     if (cfg || run) await store.putPause(workloadId, { by: by ?? 'unknown', at: now(), reason: 'offboarding', keepAsleep: true });
@@ -1047,7 +1078,7 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
     // whose resource is gone (the check's mark) cannot be woken: it is offboarded in any state (findings-final-2.md).
     const restore = cfg?.kubernetes && ['ASLEEP', 'FAILED'].includes(run?.state);
     const gone = isStandalone(cfg) && run?.resourceMissing === true;
-    if (run && run.state !== 'AWAKE' && !restore && !gone) throw new Error(`cannot offboard ${workloadId}: it is ${run.state}, wake it first`);
+    if (run && run.state !== 'AWAKE' && !restore && !gone) throw new Refusal('conflict', `cannot offboard ${workloadId}: it is ${run.state}, wake it first`);
     const first = restore ? [await restoreReplicas(cfg, run)] : [];
     // Replicas not given back: the switch stays, so requests keep reaching the waker (run it again).
     const cleaned = () => (isStandalone(cfg) ? cleanStandalone(workloadId, cfg) : clean(workloadId, cfg?.appTargetGroupArn, cfg?.databases, cfg?.tagged, cfg?.kubernetes));
@@ -1112,5 +1143,24 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
     return { batchItemFailures: [], workloads };
   }
 
-  return { preview, onboard, offboard, repair, repairAll, repairEvents, repairBatch };
+  // The actions the manager invokes. A refusal (a request understood and declined: refusal.mjs) is an answer for a caller that reads
+  // them (`refusals: true`, the manager's), as the controller's are (vision refusals design §1); else it is thrown as before, the
+  // Lambda error an older manager and a person's invocation read. A failure is thrown either way.
+  async function act(event) {
+    try {
+      switch (event?.action) {
+        case 'preview': return await preview(event);
+        case 'onboard': return await onboard(event);
+        case 'offboard': return await offboard(event);
+        case 'repair': return await repair(event);
+        default: throw new Refusal('unsupported', `unknown action: ${event?.action}`);
+      }
+    } catch (err) {
+      if (!(err instanceof Refusal) || event?.refusals !== true) throw err;
+      log.info('Refused', { action: event?.action ?? null, workloadId: event?.workloadId ?? null, code: err.code, message: err.message });
+      return refused(err);
+    }
+  }
+
+  return { preview, onboard, offboard, repair, repairAll, repairEvents, repairBatch, act };
 }

@@ -282,10 +282,11 @@ export function fakeAccount() {
   const rds = {
     async describeDBInstances({ DBInstanceIdentifier }) {
       call('describeDBInstances');
-      const found = byId('rds-instance', DBInstanceIdentifier);
+      // Without an identifier RDS answers the region's instances: the first one, here.
+      const found = DBInstanceIdentifier === undefined ? [...state.databases].find(([, d]) => d.kind === 'rds-instance') : byId('rds-instance', DBInstanceIdentifier);
       if (!found) throw error('DBInstanceNotFoundFault');
       const { cluster, replicaOf } = found[1];
-      return { DBInstances: [{ DBInstanceIdentifier, DBInstanceArn: found[0], TagList: tagList(found[1].tags), ...(cluster ? { DBClusterIdentifier: cluster } : {}), ...(replicaOf ? { ReadReplicaSourceDBInstanceIdentifier: replicaOf } : {}) }] };
+      return { DBInstances: [{ DBInstanceIdentifier: found[1].id, DBInstanceArn: found[0], TagList: tagList(found[1].tags), ...(cluster ? { DBClusterIdentifier: cluster } : {}), ...(replicaOf ? { ReadReplicaSourceDBInstanceIdentifier: replicaOf } : {}) }] };
     },
     async describeDBClusters({ DBClusterIdentifier }) {
       call('describeDBClusters');

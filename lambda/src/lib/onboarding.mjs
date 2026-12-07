@@ -15,7 +15,7 @@ import { checkRights } from './kube-access.mjs';
 import { IDLE_KEYS, SCALAR_KEYS, STANDALONE_KEYS, defaultsProblems, notForKind, resourceKindOf } from './settings-levels.mjs';
 import { isResourceOf, isStandalone } from './backends.mjs';
 import { fallbackTypesProblems } from './hibernation.mjs';
-import { BUSY_STATES, busyText, leftDown, nameOf, napRecords } from './forced-offboard.mjs';
+import { BUSY_STATES, busyText, keptText, leftDown, nameOf, napRecords } from './forced-offboard.mjs';
 import { Refusal, refused } from './refusal.mjs';
 
 const WORKLOAD_TAG = 'dormeto:workload';
@@ -1096,24 +1096,31 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
     }
     const replicas = cfg?.kubernetes ? await giveBackReplicas(run) : null;
     // A wake still starts at a request until the switch is given back, and at the manager's word: the run is read again once the
-    // instrumentation is gone, before the stored items go. A wake in flight keeps them (asked again once it ended); a workload it
-    // brought up has nothing left down.
+    // instrumentation is gone, before the stored items go. A wake in flight keeps them; a workload it brought up has nothing left down.
     let state = run.state;
     const steps = [...(replicas ? [replicas.step] : []), ...await cleaned(workloadId, cfg, async () => {
       state = (await store.getRun(workloadId))?.state ?? state;
       if (BUSY_STATES.includes(state)) throw new Error(`it is ${state}`);
     })];
-    if (BUSY_STATES.includes(state)) throw new Refusal('conflict', busyText(workloadId, state));
-    const said = steps.map((s) => `${s.name} ${s.status}`);
+    const said = () => steps.map((s) => `${s.name} ${s.status}`);
+    if (BUSY_STATES.includes(state)) {
+      // What this offboarding did before it saw the transition. Nothing: a refusal, which changes nothing. Else the offboarding is left
+      // incomplete, a failure for every caller, saying what is done and that asking again finishes it (the stored items name the rest).
+      const done = [...(replicas?.given.length && replicas.step.status !== 'done' ? [replicas.step.name] : []), ...steps.filter((s) => s.status === 'done').map((s) => s.name)];
+      if (!done.length) throw new Refusal('conflict', busyText(workloadId, state));
+      steps.at(-1).detail = keptText(state, done);
+      log.info('Offboarded', { workloadId, by, steps: said() });
+      throw incomplete(workloadId, [steps.at(-1)]);
+    }
     // Replicas not given back stop nothing: the answer names their owner.
     const failed = steps.filter((s) => s.status === 'failed' && s !== replicas?.step);
     if (failed.length || state === 'AWAKE') {
-      log.info('Offboarded', { workloadId, by, steps: said });
+      log.info('Offboarded', { workloadId, by, steps: said() });
       if (failed.length) throw incomplete(workloadId, failed);
       return { steps };
     }
     const { left, notGivenBack, fallbacks } = leftDown(run, { workloadId, given: replicas?.given });
-    log.warn('Offboarded', { workloadId, by, force: true, steps: said, left: left.map(nameOf) });
+    log.warn('Offboarded', { workloadId, by, force: true, steps: said(), left: left.map(nameOf) });
     return { steps, left, ...(notGivenBack.length ? { notGivenBack } : {}), ...(fallbacks.length ? { fallbacks } : {}) };
   }
 

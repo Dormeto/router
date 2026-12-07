@@ -611,8 +611,13 @@ Before it changes anything, a forced offboarding claims the run for the state it
 state changed since is refused, `conflict`). The check then leaves the claimed workload alone for 10 minutes: it is not
 woken for its rules, which are no longer instrumented, no route is repaired, no state is inferred from its backends,
 and a failed one is neither retried nor released.
-The run is read again before the stored items go: a wake that a request started meanwhile is refused as above with the
-items kept, and the same request, once the workload is awake, is a plain offboarding. An offboarding left incomplete
+The run is read again before the stored items go, since a request still starts a wake until the switch is given back.
+A wake found then leaves the offboarding incomplete: a Lambda error for every caller, never a refusal, because the
+rules, the waker target group and the tags are already gone (`offboard of <id> incomplete: workload configuration: kept,
+it is WAKING: a wake started while it was offboarded; done already: <the steps done>; offboard it again once it is
+done, which finishes it`). The stored items are kept; the workload wakes with no waker in front of it and is not
+repaired, being offboarded; the same request, once it is awake, finishes the offboarding as a plain one. A refusal
+always means that nothing was changed but the `offboarding` pause. An offboarding left incomplete by a failed step
 keeps the run: run again with `force`, it names what is left.
 
 **Workload tags (router 0.30.0):** Dormeto's own labels on a workload, key and value (`team = payments`, `env = staging`),

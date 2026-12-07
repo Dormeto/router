@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createOnboarding, workloadIdOf } from '../src/lib/onboarding.mjs';
-import { OFFBOARD_HOLD_MS, beingOffboarded, busyText, leftDown, putBack } from '../src/lib/forced-offboard.mjs';
+import { OFFBOARD_HOLD_MS, beingOffboarded, busyText, keptText, leftDown, putBack } from '../src/lib/forced-offboard.mjs';
 import { SCALING_PROCESSES } from '../src/lib/backends.mjs';
 import { KEDA_PAUSE } from '../src/lib/kubernetes.mjs';
 import { Refusal } from '../src/lib/refusal.mjs';
@@ -252,7 +252,9 @@ test('a run that left the state read for another that is no transition (a failed
   assert.deepEqual((await s.onboarding.offboard({ workloadId: 'shop', by: 'ops', force: true })).left, [KINDS.instance.left]);
 });
 
-test('a wake a request started while the instrumentation went is seen before the stored items go: refused, the items kept, and plain once it is awake', async () => {
+// A refusal means nothing was changed. A wake that the last look finds once the rules, the waker target group and the tags are gone is a
+// failure, in the words of an offboarding left incomplete: it says what is done already and that offboarding again finishes it.
+test('a wake a request started while the instrumentation went is seen before the stored items go: the offboarding is left incomplete, never refused, and says what is done', async () => {
   const s = setup();
   await down(s, { records: [KINDS.instance.record] });
   const remove = s.a.elbv2.deleteTargetGroup;
@@ -260,18 +262,68 @@ test('a wake a request started while the instrumentation went is seen before the
     s.a.items.get('shop/RUN').state = 'WAKING';
     return remove(input);
   };
+  const message = 'offboard of shop incomplete: workload configuration: kept, it is WAKING: a wake started while it was offboarded; done already: restore rules, waker target group, untag backends; '
+    + 'offboard it again once it is done, which finishes it';
+  for (const refusals of [true, undefined]) {
+    const half = refusals ? s : setup();
+    if (!refusals) {
+      await down(half, { records: [KINDS.instance.record] });
+      const real = half.a.elbv2.deleteTargetGroup;
+      half.a.elbv2.deleteTargetGroup = async (input) => {
+        half.a.items.get('shop/RUN').state = 'WAKING';
+        return real(input);
+      };
+    }
+    await assert.rejects(half.onboarding.act({ action: 'offboard', workloadId: 'shop', by: 'ops', force: true, ...(refusals ? { refusals } : {}) }), (err) => {
+      assert.ok(!(err instanceof Refusal), 'a failure, for every caller');
+      assert.equal(err.message, message);
+      return true;
+    });
+    assert.deepEqual(half.logs.filter(([, event]) => event === 'Refused'), []);
+    assert.deepEqual(half.logs.find(([, event]) => event === 'Offboarded')[2].steps.at(-1), 'workload configuration failed');
+  }
+  // Half done: the instrumentation is gone, the stored items and the claim are kept.
+  assert.deepEqual(shadows(s.a), []);
+  assert.ok(![...s.a.state.targetGroups.values()].some((g) => g.name === 'dmt-dev-shop'));
+  assert.notEqual(await s.a.store.getConfig('shop'), null);
+  assert.equal(s.a.items.get('shop/RUN').offboardingAt, NOW);
+  assert.ok(!s.a.state.calls.includes('deleteWorkload'));
+  // Asked again while it wakes: refused, and this time nothing was changed by the request.
+  s.a.elbv2.deleteTargetGroup = remove;
+  const before = s.a.state.calls.length;
   await assert.rejects(s.onboarding.offboard({ workloadId: 'shop', by: 'ops', force: true }), (err) => {
-    assert.deepEqual([err instanceof Refusal, err.code, err.message], [true, 'conflict', 'cannot offboard shop: it is WAKING, try again once it is done']);
+    assert.deepEqual([err instanceof Refusal, err.message], [true, 'cannot offboard shop: it is WAKING, try again once it is done']);
     return true;
   });
-  assert.notEqual(await s.a.store.getConfig('shop'), null);
-  assert.ok(!s.a.state.calls.includes('deleteWorkload'));
-  s.a.elbv2.deleteTargetGroup = remove;
-  await assert.rejects(s.onboarding.offboard({ workloadId: 'shop', by: 'ops', force: true }), /it is WAKING, try again once it is done/);
+  assert.deepEqual(s.a.state.calls.slice(before).filter((c) => !c.startsWith('describe')), ['putPause']);
+  // Once awake, offboarding it again finishes it.
   s.a.items.get('shop/RUN').state = 'AWAKE';
   const answer = await s.onboarding.offboard({ workloadId: 'shop', by: 'ops', force: true });
   assert.deepEqual(Object.keys(answer), ['steps']);
   assertGone(s);
+});
+
+test('a wake the last look finds when the offboarding had nothing to remove is still a refusal: nothing was changed', async () => {
+  const s = setup();
+  s.a.customer.instance('i-0ccc');
+  const { workload } = await s.onboarding.onboard({ resourceArn: 'arn:aws:ec2:eu-west-1:111122223333:instance/i-0ccc' });
+  const id = workload.workloadId;
+  s.a.items.set(`${id}/RUN`, { state: 'ASLEEP', version: 2, holders: 0, napBackends: JSON.stringify([{ kind: 'instance', id: 'i-0ccc' }]) });
+  // Its tag removed by hand since, and nothing recorded as tagged: the untagging finds nothing to do.
+  s.a.state.instances.get('i-0ccc').tags = {};
+  s.a.items.get(`${id}/CFG`).tagged = [];
+  const read = s.a.store.getConfig;
+  s.a.store.getConfig = async (...args) => {
+    // The wake starts once the offboarding is under way: seen at the last look only.
+    if (s.a.items.get(`${id}/RUN`)?.offboardingAt) s.a.items.get(`${id}/RUN`).state = 'WAKING';
+    return read(...args);
+  };
+  s.a.state.calls.length = 0;
+  await assert.rejects(s.onboarding.offboard({ workloadId: id, force: true }), (err) => {
+    assert.deepEqual([err instanceof Refusal, err.code, err.message], [true, 'conflict', `cannot offboard ${id}: it is WAKING, try again once it is done`]);
+    return true;
+  });
+  assert.notEqual(await read(id), null);
 });
 
 test('a workload a wake brought up while the instrumentation went is offboarded with nothing named as left', async () => {
@@ -392,6 +444,8 @@ test('the README says the forced offboarding: its field, its answer, each backen
     '{ steps, left, notGivenBack }',
     'cannot offboard <id>: it is <state>, wake it first',
     busyText('<id>', '<WAKING or NAPPING>'),
+    `offboard of <id> incomplete: workload configuration: ${keptText('WAKING', ['<the steps done>'])}`,
+    'A refusal always means that nothing was changed but the offboarding pause',
     `for ${OFFBOARD_HOLD_MS / 60_000} minutes`,
     'offboardingAt',
     ...Object.values(KINDS).map((kind) => kind.sentence),

@@ -11,6 +11,9 @@ import { fallbacksOf } from './summary.mjs';
 // check ends one whose invocation stopped (NapStuck, WakeStuck).
 export const BUSY_STATES = ['WAKING', 'NAPPING'];
 export const busyText = (workloadId, state) => `cannot offboard ${workloadId}: it is ${state}, try again once it is done`;
+// A transition the forced offboarding sees only once it has changed the account (a wake a request started while the rules went): its
+// stored items are kept, and its last step says so, in an offboarding left incomplete (a failure, never a refusal). `done`: its steps done.
+export const keptText = (state, done) => `kept, it is ${state}: a ${state === 'NAPPING' ? 'nap' : 'wake'} started while it was offboarded; done already: ${done.join(', ')}; offboard it again once it is done, which finishes it`;
 
 // The claim a forced offboarding puts on the run, `offboardingAt`: while it holds, the check leaves the workload alone (no wake for
 // its rules, which are no longer instrumented, no route repaired, no state inferred from its backends). It holds twice the onboarder's

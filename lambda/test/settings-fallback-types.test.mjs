@@ -105,3 +105,17 @@ test('the README and the EC2 page say the fallback types\' settings change: the 
   const page = flat('../../docs/scenarios/ec2-instances.md');
   assert.ok(page.includes('takes a new list from the controller\'s settings action (fallbackInstanceTypes, at most 5, in order; an empty list removes them), awake or asleep'));
 });
+
+// A wake reads the list, but an instance its nap hibernated starts on its own type whatever the list (capacity.mjs's startHibernated; the
+// controller's test "a hibernated instance never falls back to another type"), and so does a suspended VM (gcp/src/controller-core.mjs's
+// wakeBackend: a resume, no machine type changed).
+test('the docs say a list changed while the workload sleeps is not for an instance the nap hibernated, nor for a suspended VM: it applies after their next plain stop', () => {
+  const flat = (path) => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/[`*]/g, '').replace(/\s+/g, ' ');
+  const said = {
+    '../../README.md': 'Its next wake reads it, but for an instance its last nap hibernated: that one never falls back at that wake, it starts on its own type with the retry only, and the list applies after its next plain stop',
+    '../../docs/scenarios/ec2-instances.md': 'its next wake reads it, but for an instance the last nap hibernated, which never falls back at that wake: the list applies after its next plain stop',
+    '../../docs/scenarios/google-cloud-compute-engine.md': 'its next wake reads the new list, but for a suspended VM, which resumes on its own type and never falls back at that wake: the list applies after its next plain stop',
+  };
+  for (const [path, text] of Object.entries(said)) assert.ok(flat(path).includes(text), `${path}: ${text}`);
+  for (const path of Object.keys(said)) assert.doesNotMatch(flat(path), /where its next wake reads it, whatever its state|awake or asleep: its next wake reads it\.|nothing is changed at Google; its next wake reads the new list\./, path);
+});

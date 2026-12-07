@@ -143,8 +143,11 @@ once its idle window has passed (unless paused), so a failure never keeps paying
 takes a workload's `fallbackInstanceTypes`, an ordered list of at most 5 EC2 instance types; an empty list removes them.
 The function that checks them at the onboarding checks them here, and refuses in its words, answered in `problems` with
 nothing written: `settings: fallbackInstanceTypes: must be a list of at most 5 EC2 instance types, such as t3a.medium`
-(`null` is no list). The list is written in the workload's configuration, where its next wake reads it, whatever its
-state: nothing is read or changed on the instances, so a sleeping workload takes it as an awake one. As at the
+(`null` is no list). The list is written in the workload's configuration whatever its state: nothing is read or
+changed on the instances, so a sleeping workload takes it as an awake one. Its next wake reads it, but for an instance
+its last nap hibernated: that one never falls back at that wake, it starts on its own type with the retry only, and the
+list applies after its next plain stop (a workload with a list no longer hibernates, unless its own `hibernate` is
+`true`). As at the
 onboarding, no kind of backend is refused, for an HTTP or a standalone workload: the list is for the workload's own EC2
 instances, and a workload without one never uses it. A workload Terraform wrote is refused (`conflict`): `workload <id>
 was written by Terraform: set fallback_instance_types in its workload module`. A list removed while an instance runs on

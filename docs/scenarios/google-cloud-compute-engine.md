@@ -595,7 +595,8 @@ network endpoint groups, gives a VM other machine types to run on:
   most 5 machine types, such as e2-medium`), then each VM of the workload against each type, a managed group and GKE pods refused as
   above. The problems are the route's 400 `bad-request` with `problems`, and the action's `{ "problems": […] }`, with nothing written.
   A sleeping workload is checked as an awake one: a stopped or a suspended VM reads the same, and nothing is changed at Google; its
-  next wake reads the new list. A VM that runs on a fallback type is checked on its own type, the run's record, and keeps the type it
+  next wake reads the new list, but for a suspended VM, which resumes on its own type and never falls back at that wake: the list
+  applies after its next plain stop (a workload with a list is no longer suspended, unless its own `hibernate` is `true`). A VM that runs on a fallback type is checked on its own type, the run's record, and keeps the type it
   runs on until its next stop, also once the list is removed. A VM that no longer exists is not checked, as a group's at an
   onboarding. A standalone workload's list is checked for its form alone, as at its onboarding. The reads are the onboarding's
   (`compute.instances.get`, `compute.machineTypes.get`): the router's role gains nothing.

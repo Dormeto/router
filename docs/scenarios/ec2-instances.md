@@ -86,8 +86,9 @@ There is no early failure check for instances: a wake that never gets a healthy 
   0.25.0). They apply to loose instances only, never to an Auto Scaling group's launch template.
 - **Fallback instance types after the onboarding.** Not released yet: router 0.46.0. A workload the manager onboarded takes
   a new list from the controller's `settings` action (`fallbackInstanceTypes`, at most 5, in order; an empty list removes
-  them), awake or asleep: its next wake reads it. A Terraform workload's list stays `fallback_instance_types` in its
-  module. The [README](../../README.md) has the check and the answers.
+  them), awake or asleep: its next wake reads it, but for an instance the last nap hibernated, which never falls back at
+  that wake: the list applies after its next plain stop. A Terraform workload's list stays `fallback_instance_types` in
+  its module. The [README](../../README.md) has the check and the answers.
 - **A forced offboarding leaves the instances stopped.** Not released yet: router 0.46.0. The onboarder's `offboard` with
   `force: true` offboards an asleep or failed workload without waking it: the rules, the waker target group, the tags
   and the stored items go, and the instances stay stopped, since the onboarder's role starts none. The answer names each

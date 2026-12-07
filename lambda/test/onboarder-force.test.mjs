@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createOnboarding, workloadIdOf } from '../src/lib/onboarding.mjs';
 import { OFFBOARD_HOLD_MS, beingOffboarded, busyText, keptText, leftDown, putBack } from '../src/lib/forced-offboard.mjs';
-import { SCALING_PROCESSES } from '../src/lib/backends.mjs';
+import { SCALING_PROCESSES, wakeSizeOf } from '../src/lib/backends.mjs';
 import { KEDA_PAUSE } from '../src/lib/kubernetes.mjs';
 import { Refusal } from '../src/lib/refusal.mjs';
 import { WAKER_ARN, fakeAccount } from './account-fake.mjs';
@@ -370,7 +370,7 @@ test('force offboards an asleep standalone workload: its tags and its record go,
   assert.deepEqual(answer.steps.map((x) => [x.name, x.status]), [['untag resource and databases', 'done'], ['workload configuration', 'done']]);
   assert.deepEqual(answer.left, [{ kind: 'asg', id: 'workers', name: 'workers', min: 0, max: 3, desired: 3 }, { kind: 'rds-cluster', id: 'ledger' }]);
   assert.deepEqual(answer.notGivenBack, [
-    'Auto Scaling group workers is at 0 instances, its processes AlarmNotification, ScheduledActions and AZRebalance suspended: set its minimum size back to 0 and its desired capacity to 3, and resume these processes',
+    'Auto Scaling group workers is at 0 instances, its processes AlarmNotification, ScheduledActions and AZRebalance suspended: set its desired capacity back to 3, and resume these processes',
     'RDS cluster ledger is stopped: start it',
   ]);
   assert.deepEqual([s.a.state.groups.get('workers').tags, s.a.state.databases.get(db).tags], [{}, {}]);
@@ -432,6 +432,39 @@ test('each kind of backend is named by its record and one sentence saying what i
   assert.ok(KINDS.asg.sentence.includes(`${SCALING_PROCESSES.slice(0, -1).join(', ')} and ${SCALING_PROCESSES.at(-1)}`), 'the processes a nap suspends');
 });
 
+// A failed workload's release writes the sizes it reads then (the controller's release): after a wake that failed before the group
+// was sized, or a nap that failed after it scaled in, the record is at 0.
+test('a group or a service whose record is at 0 is never told to go back to 0: its sentence says the size is not recorded, and what a wake would set', () => {
+  const PROCESSES = 'its processes AlarmNotification, ScheduledActions and AZRebalance suspended';
+  const TARGET = 'its scalable target at a minimum of 0 with its scaling suspended';
+  const service = (fields) => ({ kind: 'ecs', id: SERVICE, cluster: CLUSTER, ...fields });
+  const cases = [
+    [{ kind: 'asg', name: 'shop-asg', min: 0, max: 4, desired: 0 },
+      `Auto Scaling group shop-asg is at 0 instances, ${PROCESSES}: its size before the nap is not recorded (a wake would set it to 1), so set the minimum size and the desired capacity the application needs, and resume these processes`],
+    // The size its dormeto:wake-desired tag gives a wake, when the record carries it.
+    [{ kind: 'asg', name: 'shop-asg', min: 0, max: 4, desired: 0, wakeDesired: 3 },
+      `Auto Scaling group shop-asg is at 0 instances, ${PROCESSES}: its size before the nap is not recorded (a wake would set it to 3), so set the minimum size and the desired capacity the application needs, and resume these processes`],
+    // A minimum of 0 before the nap is the minimum it has: nothing to set back.
+    [{ kind: 'asg', name: 'shop-asg', min: 0, max: 4, desired: 2 }, `Auto Scaling group shop-asg is at 0 instances, ${PROCESSES}: set its desired capacity back to 2, and resume these processes`],
+    [service({ desired: 0, scalable: null }), 'ECS service shop/shop-svc is at 0 tasks: its desired count before the nap is not recorded (a wake would set it to 1), so set the count the application needs'],
+    [service({ desired: 0, scalable: { min: 0, max: 6 } }),
+      `ECS service shop/shop-svc is at 0 tasks, ${TARGET}: its desired count before the nap is not recorded (a wake would set it to 1), so set the count the application needs, and resume its scaling`],
+    [service({ desired: 0, scalable: { min: 2, max: 6 } }),
+      `ECS service shop/shop-svc is at 0 tasks, ${TARGET}: its desired count before the nap is not recorded (a wake would set it to 1), so set the count the application needs and the target's minimum to 2, and resume its scaling`],
+    [service({ desired: 2, scalable: { min: 0, max: 6 } }), `ECS service shop/shop-svc is at 0 tasks, ${TARGET}: set its desired count back to 2, and resume its scaling`],
+  ];
+  for (const [record, sentence] of cases) {
+    const { left, notGivenBack } = leftDown({ state: 'ASLEEP', napBackends: JSON.stringify([record]) }, { workloadId: 'shop' });
+    assert.deepEqual(notGivenBack, [sentence]);
+    assert.doesNotMatch(notGivenBack[0], /(back to|capacity to|minimum to|count to) 0\b/, sentence);
+    // The item keeps what the record holds, its zeros included.
+    const { kind, ...recorded } = Object.fromEntries(Object.entries(record).filter(([, value]) => value !== null));
+    assert.deepEqual(left, [{ kind, id: record.id ?? record.name, ...recorded }]);
+    // The size named is the wake's own rule.
+    if (!(record.desired > 0)) assert.ok(sentence.includes(`a wake would set it to ${wakeSizeOf(record)})`));
+  }
+});
+
 // --- The docs say what the code does ----------------------------------------------------------------------------------------------------
 
 const flat = (path) => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/[`*]/g, '').replace(/\s+/g, ' ');
@@ -455,6 +488,9 @@ test('the README says the forced offboarding: its field, its answer, each backen
     'Deployment demo/web is at 0 replicas: scale it back to 2',
     `its ScaledObject demo/web-scaler paused at 0: remove the annotation ${KEDA_PAUSE} of the ScaledObject, then scale the Deployment back to 2`,
     'what the nap of <id> stopped is not recorded: see which of its backends and databases run, and at which size',
+    // A record at 0: never a size of 0 to go back to.
+    putBack({ kind: 'asg', id: 'shop-asg', min: 0, max: 4, desired: 0 }),
+    putBack({ kind: 'ecs', id: SERVICE, cluster: CLUSTER, desired: 0 }),
     'fallbacks, [{ instance, from, to }]',
   ]) assert.ok(readme.includes(said), said);
   // The example answer is the code's, field for field.
@@ -467,8 +503,8 @@ test('the README says the forced offboarding: its field, its answer, each backen
 test('the scenario pages say what a forced offboarding leaves of their backends, in the code\'s sentences', () => {
   const pages = {
     'ec2-instances.md': ['force: true', KINDS.instance.sentence, 'instance i-0aaa is stopped, hibernated: start it'],
-    'auto-scaling-groups.md': ['force: true', KINDS.asg.sentence],
-    'ecs-services.md': ['force: true', KINDS.ecs.sentence],
+    'auto-scaling-groups.md': ['force: true', KINDS.asg.sentence, 'its size before the nap is not recorded', `a wake would set it to ${wakeSizeOf({ desired: 0 })}`],
+    'ecs-services.md': ['force: true', KINDS.ecs.sentence, 'its desired count before the nap is not recorded', `a wake would set it to ${wakeSizeOf({ desired: 0 })}`],
     'databases.md': ['force: true', DATABASE.sentence],
     'kubernetes.md': ['force: true', 'restore replicas', 'Deployment demo/web is at 0 replicas: scale it back to 2', 'notGivenBack'],
     'standalone.md': ['force: true', 'left', 'notGivenBack', busyText('<id>', '<WAKING or NAPPING>')],

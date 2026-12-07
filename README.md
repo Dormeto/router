@@ -593,6 +593,16 @@ its owner puts back:
 }
 ```
 
+A sentence never names 0 as a size to go back to. A failed workload's release records the sizes it reads then, so a
+group or a service can be recorded at 0 (a wake that failed before it was sized, a nap that failed after it scaled in):
+its size before the nap is then not recorded, and the sentence says so, with what a wake would set (the
+`dormeto:wake-desired` size when the record has it, else 1): `Auto Scaling group shop-asg is at 0 instances, its
+processes AlarmNotification, ScheduledActions and AZRebalance suspended: its size before the nap is not recorded (a
+wake would set it to 1), so set the minimum size and the desired capacity the application needs, and resume these
+processes`; `ECS service shop/shop-svc is at 0 tasks: its desired count before the nap is not recorded (a wake would
+set it to 1), so set the count the application needs`. A minimum recorded at 0 is the one the group or the scalable
+target has: the sentence leaves it out. The `left` item keeps what the record holds, its zeros included.
+
 The answer also has `fallbacks`, `[{ instance, from, to }]`, when instances are still on a fallback type. `left` is
 the record of the last nap, not a reading of AWS: after a failed wake, some of what it names may already run. A run
 with no record of its nap, or with one that cannot be read, is offboarded all the same: `left` is empty, and

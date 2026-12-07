@@ -275,7 +275,7 @@ export async function wakeBackends({ ec2, autoscaling, ecs, appscaling, rds, kub
   for (const group of groups) {
     // A group recorded at 0 (found asleep by a reconcile) wakes with dormeto:wake-desired or 1 instance.
     const recorded = group.desired > 0;
-    const desired = recorded ? group.desired : (group.wakeDesired ?? 1);
+    const desired = wakeSizeOf(group);
     const min = recorded ? group.min : 1;
     await step(`asg:${group.name}`, async () => {
       await autoscaling.updateAutoScalingGroup({

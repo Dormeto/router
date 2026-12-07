@@ -2,7 +2,7 @@
 // down (ASLEEP, FAILED) as it is. Its role starts nothing (no instance, no database, no size of a group or a service), so the
 // backends stay down and the answer names them, from what the run recorded of its nap: `left`, the records, and `notGivenBack`, one
 // sentence each in the owner's words, saying what to put back. Google Cloud's field names (gcp/src/onboarding.mjs's forceOff).
-import { SCALING_PROCESSES } from './backends.mjs';
+import { SCALING_PROCESSES, wakeSizeOf } from './backends.mjs';
 import { KEDA_PAUSE } from './kubernetes.mjs';
 import { fallbacksOf } from './summary.mjs';
 
@@ -59,17 +59,23 @@ export function nameOf(item) {
   return `${item.kind} ${item.id}`;
 }
 
-// What the owner puts back of a backend left down: the onboarder's role cannot.
+// What the owner puts back of a backend left down: the onboarder's role cannot. A group or a service recorded at 0 (a failed workload's
+// release records the sizes it reads then) is never told to go back to 0: its size before the nap is not recorded, and the sentence
+// names what a wake would set (backends.mjs's wakeSizeOf). A minimum recorded at 0 is the one it has: nothing to set back.
 export function putBack(item) {
   const name = nameOf(item);
+  const sized = item.desired > 0;
   if (item.kind === 'instance') return `${name} is stopped${item.hibernated ? ', hibernated' : ''}: start it`;
   if (item.kind === 'asg') {
-    return `${name} is at 0 instances, its processes ${listed(SCALING_PROCESSES)} suspended: set its minimum size back to ${item.min} and its desired capacity to ${item.desired}, and resume these processes`;
+    const sizes = !sized ? `its size before the nap is not recorded (a wake would set it to ${wakeSizeOf(item)}), so set the minimum size and the desired capacity the application needs`
+      : item.min > 0 ? `set its minimum size back to ${item.min} and its desired capacity to ${item.desired}` : `set its desired capacity back to ${item.desired}`;
+    return `${name} is at 0 instances, its processes ${listed(SCALING_PROCESSES)} suspended: ${sizes}, and resume these processes`;
   }
   if (item.kind === 'ecs') {
-    return item.scalable
-      ? `${name} is at 0 tasks, its scalable target at a minimum of 0 with its scaling suspended: set its desired count back to ${item.desired} and the target's minimum to ${item.scalable.min}, and resume its scaling`
-      : `${name} is at 0 tasks: set its desired count back to ${item.desired}`;
+    const count = sized ? `set its desired count back to ${item.desired}` : `its desired count before the nap is not recorded (a wake would set it to ${wakeSizeOf(item)}), so set the count the application needs`;
+    if (!item.scalable) return `${name} is at 0 tasks: ${count}`;
+    const minimum = item.scalable.min > 0 ? ` and the target's minimum to ${item.scalable.min}` : '';
+    return `${name} is at 0 tasks, its scalable target at a minimum of 0 with its scaling suspended: ${count}${minimum}, and resume its scaling`;
   }
   if (item.kind === 'rds-instance' || item.kind === 'rds-cluster') return `${name} is stopped: start it`;
   if (item.kind === 'k8s') {

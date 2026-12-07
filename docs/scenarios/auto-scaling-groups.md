@@ -93,7 +93,8 @@ A nap took about 55 s with the warm pool and 77–107 s without.
   resume its processes, so the group stays as the nap left it, and the answer names it under `left`, with the sizes
   the nap recorded, and says what to put back under `notGivenBack`: `Auto Scaling group shop-asg is at 0 instances, its
   processes AlarmNotification, ScheduledActions and AZRebalance suspended: set its minimum size back to 1 and its
-  desired capacity to 2, and resume these processes`.
+  desired capacity to 2, and resume these processes`. A group recorded at 0 (a failed workload released) is never told to
+  go back to 0: the sentence says its size before the nap is not recorded, and that a wake would set it to 1.
   The [README](../../README.md) has the answer, the two states refused and the check's hold.
 
 ## Setup

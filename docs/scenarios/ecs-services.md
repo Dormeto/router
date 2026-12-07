@@ -89,7 +89,8 @@ A nap took 34–70 s.
   or a scalable target, so the service stays as the nap left it, and the answer names it under `left`, with the count
   and the scalable target the nap recorded, and says what to put back under `notGivenBack`: `ECS service shop/shop-svc
   is at 0 tasks, its scalable target at a minimum of 0 with its scaling suspended: set its desired count back to 2 and
-  the target's minimum to 1, and resume its scaling`.
+  the target's minimum to 1, and resume its scaling`. A service recorded at 0 (a failed workload released) is never told
+  to go back to 0: the sentence says its desired count before the nap is not recorded, and that a wake would set it to 1.
   The [README](../../README.md) has the answer, the two states refused and the check's hold.
 
 ## Setup

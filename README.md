@@ -535,7 +535,10 @@ not `true`, a refusal is thrown as before: a Lambda error with the same words. T
 `problems` stay an answer (`ok: false`), never a refusal. A failure is no refusal and stays a Lambda error, whatever
 the flag: AWS's own errors (throttling, a right the role or `DmtRouterBoundary` lacks, the Amazon Cognito rule below),
 a Kubernetes switch the load balancer did not apply, an onboarding stopped by one of these (`cannot onboard <id>: …
-(undone)`), one whose undo is incomplete, and an offboarding left incomplete (`offboard of <id> incomplete: …`). A
+(undone)`), one whose undo is incomplete, and an offboarding left incomplete (`offboard of <id> incomplete: …`). An
+error the Kubernetes checks caught (EKS throttled, the cluster's API unreachable) is one too: the preview lists it
+among its `problems` as before (`cluster <name>: <the error>`), and an onboarding whose preview has one fails with the
+words of a refused one (`cannot onboard <id>: <the problems>`) instead of answering `invalid`: try it again. A
 refusal answered is no error of the onboarder function (its Lambda `Errors` metric); the router's health never counted
 the onboarder's errors: it reads the controller's and the waker's.
 

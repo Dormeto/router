@@ -346,12 +346,15 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
   // A Kubernetes candidate: its owner behind the target group (never pods of another owner), the router's rights in its
   // namespace, and the Ingress the switch goes through. paths: the rules Dormeto's Ingress adds to the load balancer.
   // A new workload whose KEDA scales its owner to zero itself is refused, as on GKE; one already onboarded is left as it is.
+  // `errors`: the problems that are an error the checks caught (EKS throttled, the API unreachable, a right AWS refuses), no finding
+  // about the workload: the preview lists them as it always did, and an onboarding fails on them instead of refusing (refusedOnboarding).
   async function kubernetesChecks(kube, targetGroupArn, workloadId, { onboarded = false } = {}) {
-    const refused = (problem) => ({ problems: [problem], backends: [], paths: 0 });
+    const refused = (problem) => ({ problems: [problem], errors: [], backends: [], paths: 0 });
     if (!SWITCHES.includes(kube.switch)) return refused(`kubernetes: switch must be ${SWITCHES.slice(0, -1).join(', ')} or ${SWITCHES.at(-1)}`);
     if (!kube.cluster || !kube.namespace || !OWNER_KINDS.includes(kube.owner?.kind) || !kube.owner?.name) return refused('kubernetes: cluster, namespace and an owner (Deployment or StatefulSet) are required');
     if (kube.switch !== 'rule' && !(kube.ingress?.name && Number.isInteger(kube.ingress.ruleIndex) && kube.ingress.service?.name)) return refused('kubernetes: this switch needs the Ingress (its name, rule index and Service)');
     const problems = [];
+    const errors = [];
     const backends = [];
     let paths = 0;
     const cfg = { workloadId, appTargetGroupArn: targetGroupArn, wakerTargetGroupArn: '', kubernetes: kube };
@@ -385,9 +388,10 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
         }
       }
     } catch (err) {
-      problems.push(`cluster ${kube.cluster}: ${err.message}`);
+      errors.push(`cluster ${kube.cluster}: ${err.message}`);
+      problems.push(...errors);
     }
-    return { problems, backends, paths };
+    return { problems, errors, backends, paths };
   }
 
   // What onboarding would do, and why it cannot. `found` (onboard) receives the backends and databases it listed.
@@ -462,6 +466,7 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
     if (kube) {
       // Its owner scales: nothing is tagged in AWS for it.
       found.backends = [];
+      if (kube.errors.length) found.errors = kube.errors;
       problems.push(...kube.problems);
       result.backends.push(...kube.backends);
     } else {
@@ -628,8 +633,12 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
   }
 
   // An onboarding its preview refuses, with every problem: a conflict when the workload, its target group or its resource is another
-  // workload already (`found.exists`, the preview's), else invalid, as Google Cloud's onboarding refuses (exists, not-eligible).
-  const refusedOnboarding = (workloadId, checked, found) => new Refusal(found.exists ? 'conflict' : 'invalid', `cannot onboard ${workloadId}: ${checked.problems.join('; ')}`);
+  // workload already (`found.exists`, the preview's), else invalid, as Google Cloud's onboarding refuses (exists, not-eligible). With a
+  // problem that is an error a check caught (`found.errors`), it is a failure, in the same words: nothing was declined.
+  function refusedOnboarding(workloadId, checked, found) {
+    const message = `cannot onboard ${workloadId}: ${checked.problems.join('; ')}`;
+    return found.errors?.length ? new Error(message) : new Refusal(found.exists ? 'conflict' : 'invalid', message);
+  }
 
   // An onboarding that stopped part-way, with what its undo did. A refusal stays one once everything is undone; with something left
   // behind it is a failure, as any other cause is (AWS's own error, a right the role lacks).

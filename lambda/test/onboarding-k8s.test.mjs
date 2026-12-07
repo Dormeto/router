@@ -3,7 +3,9 @@
 // customer's lone Ingress patched, or today's rules (TargetGroupBinding).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createOnboarding, workloadIdOf } from '../src/lib/onboarding.mjs';
+import { Refusal } from '../src/lib/refusal.mjs';
 import { ROUTER_RULES } from '../src/lib/kube-access.mjs';
 import { LB, LISTENER, WAKER_ARN, fakeAccount, tgArn } from './account-fake.mjs';
 import { fakeClock, fakeKubernetes, k8sCustomerIngress, k8sOwner, k8sPod } from './fakes.mjs';
@@ -99,6 +101,47 @@ test('preview refuses a Kubernetes workload that cannot be onboarded, with every
     assert.equal(preview.ok, false, reason);
     assert.ok(preview.problems.includes(reason), `${reason} in ${JSON.stringify(preview.problems)}`);
   }
+});
+
+// A refusal is a request understood and declined. An error the checks caught (EKS throttled, the API unreachable) is no finding about
+// the workload: the preview still lists it, in the same words, and the onboarding fails, a Lambda error for every caller.
+test('an onboarding whose Kubernetes checks hit an error fails in the words of before, never refused; a finding is still refused; the preview keeps its shape', async () => {
+  const healthy = setup();
+  const shape = Object.keys(await healthy.onboarding.preview({ targetGroupArn: healthy.tg, kubernetes: grouped() }));
+  const unreachable = (s) => { s.k8s.state.reviewError = Object.assign(new Error('connect ETIMEDOUT'), { name: 'KubernetesError', status: 0, reason: 'ETIMEDOUT' }); return s.onboarding; };
+  // EKS answers the cluster's description with a throttling error.
+  const throttled = (s) => createOnboarding({
+    elbv2: s.a.elbv2, ec2: s.a.ec2, autoscaling: s.a.autoscaling, ecs: s.a.ecs, rds: s.a.rds, lambda: s.a.lambda, store: s.a.store,
+    kubernetesOf: async () => { throw Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException' }); },
+    router: { name: 'dmt-dev', wakerFunctionName: 'dmt-dev-waker', wakerFunctionArn: WAKER_ARN }, now: Date.now, sleep: async () => {}, log: { info() {}, warn() {}, error() {} },
+  });
+  // An error beside a finding (the owner's Ingress is gone... and the rights review fails): still a failure.
+  const both = (s) => { s.k8s.state.ingresses = []; return unreachable(s); };
+  for (const [arrange, problem] of [[unreachable, 'cluster eks-demo: connect ETIMEDOUT'], [throttled, 'cluster eks-demo: Rate exceeded'], [both, 'cluster eks-demo: connect ETIMEDOUT']]) {
+    const s = setup();
+    const onboarding = arrange(s);
+    const request = { targetGroupArn: s.tg, kubernetes: grouped() };
+    const preview = await onboarding.act({ action: 'preview', ...request, refusals: true });
+    assert.deepEqual([preview.ok, preview.problems.includes(problem), Object.keys(preview)], [false, true, shape], problem);
+    for (const refusals of [true, undefined]) {
+      await assert.rejects(onboarding.act({ action: 'onboard', ...request, by: 'alice', ...(refusals ? { refusals } : {}) }), (err) => {
+        assert.ok(!(err instanceof Refusal), `${problem}: a failure`);
+        assert.equal(err.message, `cannot onboard ${s.id}: ${preview.problems.join('; ')}`);
+        return true;
+      });
+    }
+    assert.deepEqual(k8sWrites(s.k8s), []);
+    assert.equal(await s.a.store.getConfig(s.id), null);
+  }
+  // A finding alone: declined, as an answer.
+  const s = setup();
+  s.k8s.state.owners = [];
+  assert.deepEqual(await s.onboarding.act({ action: 'onboard', targetGroupArn: s.tg, kubernetes: grouped(), by: 'alice', refusals: true }), {
+    refused: { code: 'invalid', message: `cannot onboard ${s.id}: Deployment demo/web not found in cluster eks-demo` },
+  });
+  // The README says it.
+  const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8').replace(/[`*]/g, '').replace(/\s+/g, ' ');
+  assert.ok(readme.includes('An error the Kubernetes checks caught (EKS throttled, the cluster\'s API unreachable) is one too: the preview lists it among its problems as before (cluster <name>: <the error>), and an onboarding whose preview has one fails with the words of a refused one (cannot onboard <id>: <the problems>) instead of answering invalid'));
 });
 
 test('preview refuses a waker target group already on another load balancer (a Lambda target group serves one, spike ruling 3)', async () => {

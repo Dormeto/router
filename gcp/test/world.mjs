@@ -525,6 +525,11 @@ export function setup(change = () => {}, { clock = fakeClock() } = {}) {
     }],
     ['POST', /^global\/backendServices\/([^/]+)\/getHealth$/, ([name], body) => healthOf(w.services[name], body)],
     ['GET', /^zones\/([^/]+)\/instances\/([^/]+)$/, ([zone, name]) => instance(name, zone)],
+    // A VM's machine type, as a wake's fallback sets it on a stopped one.
+    ['POST', /^zones\/([^/]+)\/instances\/([^/]+)\/setMachineType$/, ([zone, name], body) => {
+      (w.vms[`${zone}/${name}`] ?? w.vms[name]).machineType = `${V1}/${body.machineType}`;
+      return done(`setMachineType ${name} ${body.machineType.slice(body.machineType.lastIndexOf('/') + 1)}`);
+    }],
     ['POST', /^zones\/[^/]+\/instances\/([^/]+)\/(start|stop|suspend|resume)$/, ([name, action]) => {
       w.vms[name].status = STATUS[action];
       return done(`${action} ${name}`);

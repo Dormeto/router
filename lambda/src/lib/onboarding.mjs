@@ -14,6 +14,7 @@ import { healthyCount } from './instances.mjs';
 import { checkRights } from './kube-access.mjs';
 import { IDLE_KEYS, SCALAR_KEYS, STANDALONE_KEYS, defaultsProblems, notForKind, resourceKindOf } from './settings-levels.mjs';
 import { isResourceOf, isStandalone } from './backends.mjs';
+import { fallbackTypesProblems } from './hibernation.mjs';
 import { Refusal, refused } from './refusal.mjs';
 
 const WORKLOAD_TAG = 'dormeto:workload';
@@ -44,9 +45,6 @@ const SETTINGS = {
   // Between failed wakes (R7a: doubled after each consecutive failure, at most 30 minutes).
   failedRetrySeconds: [10, 600],
 };
-// EC2 instance type names (family, generation, options, size), at most 5 (R7a: fallback instance types).
-const INSTANCE_TYPE = /^[a-z][a-z0-9-]*\d[a-z0-9-]*\.[a-z0-9]+$/;
-const FALLBACK_TYPES_MAX = 5;
 const KIND_TEXT = { instance: 'instance', asg: 'Auto Scaling group', ecs: 'ECS service', 'rds-instance': 'RDS instance', 'rds-cluster': 'RDS cluster' };
 // Kubernetes workloads (vision docs/specs/2026-10-11-kubernetes-design.md): how the waker is switched in, what scales, and
 // how long a wake waits (pods may wait for a node: Karpenter launches one in 1 to 2 minutes).
@@ -310,11 +308,8 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
     for (const [key, value] of Object.entries(settings)) {
       if (key === 'wakeMode') {
         if (!['any', 'browser'].includes(value)) problems.push('settings: wakeMode: must be any or browser');
-      } else if (key === 'fallbackInstanceTypes') {
-        if (!Array.isArray(value) || value.length > FALLBACK_TYPES_MAX || !value.every((t) => typeof t === 'string' && INSTANCE_TYPE.test(t))) {
-          problems.push(`settings: fallbackInstanceTypes: must be a list of at most ${FALLBACK_TYPES_MAX} EC2 instance types, such as t3a.medium`);
-        }
-      } else if (key === 'hibernate') {
+      } else if (key === 'fallbackInstanceTypes') problems.push(...fallbackTypesProblems(value));
+      else if (key === 'hibernate') {
         if (typeof value !== 'boolean') problems.push('settings: hibernate must be true or false');
       } else if (SETTINGS[key]) {
         const [min, max] = SETTINGS[key];
@@ -509,7 +504,7 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
     for (const [key, value] of Object.entries(settings)) {
       if (key === 'hibernate') {
         if (typeof value !== 'boolean') problems.push('settings: hibernate must be true or false');
-      } else if (key === 'fallbackInstanceTypes') problems.push(...settingsProblems({ fallbackInstanceTypes: value }));
+      } else if (key === 'fallbackInstanceTypes') problems.push(...fallbackTypesProblems(value));
       else problems.push(...defaultsProblems({ [key]: value }, { workload: true, kind: 'standalone' }).map((p) => `settings: ${p}`));
     }
     return problems;

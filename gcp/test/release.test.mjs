@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { JOIN_DEFAULT_MINUTES } from '../../lambda/src/lib/schedule.mjs';
 import { SWAP_WAKE_ROOM_SECONDS } from '../src/levels.mjs';
+import { CALLS as COMPUTE_CALLS } from '../src/compute.mjs';
 import { SWAP_WAIT_MS } from '../src/switch.mjs';
 
 const ROOT = new URL('../../', import.meta.url).pathname;
@@ -531,6 +532,28 @@ test('the Compute Engine page: the capacity retry and the fallback machine types
   assert.match(page, /The nap, after the VMs stop, and the release give each VM its own type back/);
   assert.match(page, /compute\.instances\.setMachineType, in dormetoRouterBackends under its dormeto=managed condition/);
   assert.match(page, /the router's role lacks compute\.instances\.setMachineType: run dormeto gcp routers install again/);
+});
+
+// The list after the onboarding (the settings change): its form's text from the code, and the reads from the adapter's calls, which
+// permissions.test.mjs holds to the manifest's grants.
+test('the Compute Engine and manager pages: the fallback machine types changed by the settings, in the code\'s words, with the onboarding\'s reads', () => {
+  const page = flat(read(CE));
+  const max = /const FALLBACK_TYPES_MAX = (\d+);/.exec(ONBOARDING)[1];
+  const [, form] = /`\$\{field\}: (must be a list of at most \$\{FALLBACK_TYPES_MAX\} machine types, such as e2-medium)`/.exec(ONBOARDING);
+  assert.ok(page.includes(`settings: fallbackInstanceTypes: ${form.replace('${FALLBACK_TYPES_MAX}', max)}`));
+  assert.match(page, /PUT \/v1\/workloads\/\{id\}\/settings and the manager's settings action take fallbackInstanceTypes, a list as the onboarding's, an empty one removing them/);
+  assert.match(page, /The problems are the route's 400 bad-request with problems, and the action's \{ "problems": \[…\] \}, with nothing written/);
+  assert.match(page, /A standalone workload's list is checked for its form alone, as at its onboarding/);
+  assert.doesNotMatch(page, /can't be changed after the onboarding/);
+  const reads = [...COMPUTE_CALLS.getInstance, ...COMPUTE_CALLS.getMachineType];
+  assert.ok(page.includes(`The reads are the onboarding's (${reads.join(', ')}): the router's role gains nothing`), reads.join(', '));
+  // The change's own reads are those two calls and no other of the adapter.
+  const [, change] = /async function fallbackChangeProblems\(cfg, types\) \{([\s\S]*?)\n  \}\n/.exec(ONBOARDING);
+  assert.deepEqual([...change.matchAll(/compute\.(\w+)\(/g)].map((m) => m[1]), ['getInstance']);
+  assert.match(change, /fallbackProblems\(/);
+  const manager = flat(read('docs/scenarios/google-cloud-manager.md'));
+  assert.match(manager, /The settings action of a workload takes fallbackInstanceTypes beside the settings of the levels, as on AWS/);
+  assert.match(manager, /status carries fallbackInstanceTypes while the workload has some, an HTTP or a standalone one, beside fallbacks/);
 });
 
 test('the Compute Engine page: the internal Application Load Balancers', () => {

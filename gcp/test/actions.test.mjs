@@ -559,6 +559,28 @@ test('rename and tag: AWS\'s answers, setName\'s and setTags\'; the REST Workloa
   assert.deepEqual((await act({ action: 'rename', workloadId: 'demo', name: '', refusals: true })).body, { refused: { code: 'invalid', message: 'name: required' } });
 });
 
+test('settings: a workload\'s fallback machine types, as AWS\'s action takes its instance types; the status shows them while it has some; problems answered, nothing written', async () => {
+  const { call, act, store } = world((w) => { w.machineTypes['e2-medium'] = { name: 'e2-medium', memoryMb: 4096 }; });
+  await call('POST', '/v1/workloads', INPUT);
+  assert.equal(Object.hasOwn((await act({ action: 'status', workloadId: 'demo' })).body, 'fallbackInstanceTypes'), false);
+  const set = await act({ action: 'settings', workloadId: 'demo', settings: { fallbackInstanceTypes: ['e2-medium'] }, by: 'ann', refusals: true });
+  assert.equal(set.status, 200);
+  assert.deepEqual(Object.keys(set.body), ['level', 'settings', 'hibernation', 'resolved']);
+  assert.deepEqual([set.body.level, set.body.settings, set.body.hibernation.hibernate, set.body.hibernation.from], ['workload', { fallbackInstanceTypes: ['e2-medium'] }, false, 'fallback-types']);
+  assert.deepEqual(store.configs.get('demo').fallbackInstanceTypes, ['e2-medium']);
+  assert.deepEqual((await act({ action: 'status', workloadId: 'demo' })).body.fallbackInstanceTypes, ['e2-medium']);
+  const before = structuredClone(store.configs.get('demo'));
+  for (const refusals of [true, undefined]) {
+    const refused = await act({ action: 'settings', workloadId: 'demo', settings: { fallbackInstanceTypes: ['e2-small'] }, by: 'ann', refusals });
+    assert.deepEqual(refused, { status: 200, body: { problems: ['fallbackInstanceTypes: e2-small is the type of VM vm-a'] } });
+  }
+  assert.deepEqual((await call('PUT', '/v1/workloads/demo/settings', { fallbackInstanceTypes: ['e2-small'] })).body.problems, ['fallbackInstanceTypes: e2-small is the type of VM vm-a']);
+  assert.deepEqual(store.configs.get('demo'), before);
+  await act({ action: 'settings', workloadId: 'demo', settings: { fallbackInstanceTypes: [] }, by: 'ann' });
+  assert.equal('fallbackInstanceTypes' in store.configs.get('demo'), false);
+  assert.equal(Object.hasOwn((await act({ action: 'status', workloadId: 'demo' })).body, 'fallbackInstanceTypes'), false);
+});
+
 test('settings: the router\'s, the REST route\'s answer; a workload\'s in AWS\'s answer; problems answered as AWS\'s, nothing written', async () => {
   const { call, act, store } = world();
   await call('POST', '/v1/workloads', INPUT);

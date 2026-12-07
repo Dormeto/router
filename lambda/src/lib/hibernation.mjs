@@ -48,6 +48,18 @@ export function settingsProblems(settings, { idle = false } = {}) {
   return problems;
 }
 
+// EC2 instance type names (family, generation, options, size), at most 5 (R7a: fallback instance types), as the workload module checks
+// them (terraform/modules/workload/variables.tf).
+const INSTANCE_TYPE = /^[a-z][a-z0-9-]*\d[a-z0-9-]*\.[a-z0-9]+$/;
+const FALLBACK_TYPES_MAX = 5;
+
+// A workload's fallback instance types (failures design, R7a), as its onboarding and its settings action take them: a list of at most 5
+// EC2 instance types, in the order a wake tries them; an empty one is none. One check and one text for both.
+export function fallbackTypesProblems(value) {
+  const ok = Array.isArray(value) && value.length <= FALLBACK_TYPES_MAX && value.every((t) => typeof t === 'string' && INSTANCE_TYPE.test(t));
+  return ok ? [] : [`settings: fallbackInstanceTypes: must be a list of at most ${FALLBACK_TYPES_MAX} EC2 instance types, such as t3a.medium`];
+}
+
 // The settings of a workload the manager onboarded (settings at scale design §8): `hibernate` (true, false or null), the
 // settings of the levels and `type`, each a value or null; its joinMinutes is on its schedule. With its configuration `cfg`, the
 // keys of its kind only (standalone workloads design §2, §4).
@@ -58,7 +70,8 @@ export function workloadSettingsProblems(settings, cfg = null) {
     if (key === 'joinMinutes') problems.push('settings: a workload\'s joinMinutes is on its schedule');
     else if (key === 'hibernate') {
       if (value !== null && !isBoolean(value)) problems.push('settings: hibernate must be true, false or null');
-    } else problems.push(...defaultsProblems({ [key]: value }, { workload: true, kind: cfg ? kindOf(cfg) : null }).map((p) => `settings: ${p}`));
+    } else if (key === 'fallbackInstanceTypes') problems.push(...fallbackTypesProblems(value));
+    else problems.push(...defaultsProblems({ [key]: value }, { workload: true, kind: cfg ? kindOf(cfg) : null }).map((p) => `settings: ${p}`));
   }
   return problems;
 }

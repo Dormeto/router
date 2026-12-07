@@ -124,8 +124,8 @@ const previewOf = ({ request, answer }) => (request.kind === 'standalone' ? reso
 
 // AWS's standalone status (lambda/src/lib/status.mjs's standaloneStatus): its keys, `resource` for `resourceArn`.
 const STANDALONE_STATUS = ['workloadId', 'name', 'kind', 'resource', 'router', 'source', 'tags', 'state', 'stateAt', 'drift', 'updatedAt', 'awakeSince', 'wakeStartedAt', 'failedAt',
-  'failure', 'consecutiveFailures', 'nextAttemptAt', 'fallbacks', 'wakeCount', 'pendingWake', 'pauses', 'idle', 'nap', 'discovery', 'instances', 'hibernation', 'backends',
-  'ignoredTargets', 'recommendations', 'settings', 'settingsFrom', 'type', 'stats'];
+  'failure', 'consecutiveFailures', 'nextAttemptAt', 'fallbacks', 'fallbackInstanceTypes', 'wakeCount', 'pendingWake', 'pauses', 'idle', 'nap', 'discovery', 'instances', 'hibernation',
+  'backends', 'ignoredTargets', 'recommendations', 'settings', 'settingsFrom', 'type', 'stats'];
 
 // `controller`: controller-core.mjs's; `onboarding`: onboarding.mjs's; `router`: `{ name, version, build, project, region }`; `lists`:
 // the router's IP lists (DMT_IP_LISTS). `act(payload)` answers `{ status, body }`.
@@ -234,6 +234,8 @@ export function createActions({ controller, onboarding, store, router, lists = [
       router: { version: router.version ?? 'unknown', build: router.build ?? 'unknown' },
       drift: [],
       fallbacks: row.fallbacks ?? [],
+      // While it has some, as its REST Workload and AWS's status.
+      fallbackInstanceTypes: shown.fallbackInstanceTypes,
       idle,
       nap,
       discovery: 'standalone',

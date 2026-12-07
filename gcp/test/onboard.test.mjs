@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { STATES } from '../../lambda/src/lib/state.mjs';
 import { GoogleError } from '../src/google.mjs';
 import { Refusal } from '../src/onboarding.mjs';
@@ -2481,7 +2482,8 @@ test('PUT settings: what a level refuses is a 400 with the problems, nothing wri
     [setup, { wakeTimeoutSeconds: 1800 }, ['settings: wakeTimeoutSeconds: must be a whole number from 60 to 1700']],
     [setup, { joinMinutes: 10 }, ['settings: a workload\'s joinMinutes is on its schedule']],
     [setup, { hibernate: 'yes' }, ['settings: hibernate must be true, false or null']],
-    [setup, { fallbackInstanceTypes: ['e2-medium'] }, ['settings: unknown setting fallbackInstanceTypes']],
+    // A workload's fallback machine types are checked as at its onboarding: the default world's zone has no e2-medium.
+    [setup, { fallbackInstanceTypes: ['e2-medium'] }, [`fallback machine type e2-medium does not exist in zone ${ZONE}, where VM vm-a is: name a type of that zone`]],
   ];
   for (const [world, body, problems] of cases) {
     const { store, onboarding } = world();
@@ -2839,6 +2841,139 @@ test('fallback machine types: a GKE workload\'s pods are refused, as a managed g
     refused(400, 'not-eligible', /fallback machine types are for VMs of unmanaged instance groups: the pods of a GKE cluster have no machine type of their own/),
   );
   assert.deepEqual(w.changes, []);
+});
+
+// --- The workload's fallback machine types, changed by its settings ---------------------------------------------------------------
+
+const SIX_TYPES = ['e2-medium', 'e2-standard-2', 'e2-standard-4', 'e2-standard-8', 'e2-standard-16', 'e2-highmem-2'];
+const stockout = () => new GoogleError("Google: operation compute.instances.start: ZONE_RESOURCE_POOL_EXHAUSTED: The zone 'europe-west1-b' does not have enough resources", { reason: 'ZONE_RESOURCE_POOL_EXHAUSTED' });
+
+test('PUT settings: fallback machine types of the VM\'s series are written at the config\'s top level and shown, in their order; an empty list removes them', async () => {
+  const { w, store, onboarding } = setup(withTypes('e2-medium', 'e2-standard-2'));
+  await onboarding.onboard(INPUT);
+  const before = structuredClone(store.configs.get('demo'));
+  w.changes.length = 0;
+  const set = await onboarding.setSettings('demo', { fallbackInstanceTypes: ['e2-standard-2', 'e2-medium'], by: 'ops' });
+  assert.deepEqual([set.level, set.settings], ['workload', { fallbackInstanceTypes: ['e2-standard-2', 'e2-medium'] }]);
+  // A list turns the inherited hibernation off, as one given at the onboarding.
+  assert.deepEqual(set.hibernation, { hibernate: false, from: 'fallback-types', workload: null, router: null, manager: null });
+  assert.deepEqual(store.configs.get('demo'), { ...before, fallbackInstanceTypes: ['e2-standard-2', 'e2-medium'] });
+  assert.deepEqual((await onboarding.show('demo')).fallbackInstanceTypes, ['e2-standard-2', 'e2-medium']);
+  assert.deepEqual(w.changes, [], 'nothing is changed at Google');
+  assert.deepEqual(w.logs.filter((l) => l.event === 'WorkloadSettings').at(-1).keys, ['fallbackInstanceTypes']);
+  // Beside other settings, each written.
+  await onboarding.setSettings('demo', { fallbackInstanceTypes: ['e2-medium'], idleMinutes: 45 });
+  assert.deepEqual([store.configs.get('demo').fallbackInstanceTypes, store.configs.get('demo').idleMinutes], [['e2-medium'], 45]);
+  // Not sent: kept.
+  await onboarding.setSettings('demo', { idleMinutes: null });
+  assert.deepEqual(store.configs.get('demo').fallbackInstanceTypes, ['e2-medium']);
+  const removed = await onboarding.setSettings('demo', { fallbackInstanceTypes: [] });
+  assert.deepEqual([removed.settings, removed.hibernation.from], [{ fallbackInstanceTypes: [] }, 'default']);
+  assert.equal('fallbackInstanceTypes' in store.configs.get('demo'), false);
+  assert.equal((await onboarding.show('demo')).fallbackInstanceTypes, undefined);
+});
+
+// Each list its onboarding refuses, sent the way AWS's onboarder takes it (`settings.fallbackInstanceTypes`): the settings change answers
+// the same reasons, one by one.
+for (const [name, list] of [...FALLBACK_REFUSALS.map(([n, l]) => [n, l]), ['a type of a series that cannot be set', ['c3-standard-4']], ['a type with a GPU', ['n1-gpu']], ['null: an empty list removes them', null]]) {
+  test(`PUT settings: fallback machine types, ${name}: refused in the onboarding's words, nothing written`, async () => {
+    const world = (w) => {
+      withTypes(...SIX_TYPES, 'c3-standard-4')(w);
+      w.machineTypes['n1-gpu'] = { name: 'n1-gpu', memoryMb: 4096, accelerators: [{ guestAcceleratorCount: 1 }] };
+    };
+    // The onboarding's words: a request it cannot read (400 bad-request), or the reasons of `cannot onboard`.
+    const asked = await setup(world).onboarding.onboard({ ...INPUT, settings: { fallbackInstanceTypes: list } }).then(() => null, (err) => err);
+    assert.ok(asked instanceof Refusal, 'the onboarding refuses it');
+    const reasons = asked.reason === 'not-eligible' ? asked.message.replace(/^cannot onboard demo: /, '').split('; ') : asked.message.split('; ');
+    const { w, store, onboarding } = setup(world);
+    await onboarding.onboard(INPUT);
+    const before = structuredClone(store.configs.get('demo'));
+    w.changes.length = 0;
+    await assert.rejects(onboarding.setSettings('demo', { fallbackInstanceTypes: list, idleMinutes: 45 }), refusedWith(reasons));
+    assert.deepEqual(store.configs.get('demo'), before);
+    assert.deepEqual(w.changes, []);
+  });
+}
+
+test('PUT settings: fallback machine types are refused for a managed group and for a GKE workload\'s pods, in the onboarding\'s words; a zonal NEG\'s VM takes them', async () => {
+  const group = setup((world) => { withMig(world); withTypes('e2-medium')(world); });
+  await group.onboarding.onboard(INPUT);
+  await assert.rejects(group.onboarding.setSettings('demo', { fallbackInstanceTypes: ['e2-medium'] }),
+    refusedWith(['fallback machine types are for VMs of unmanaged instance groups: a managed group\'s machine type is its template\'s']));
+  const pods = setup((world) => { onGke(world); withTypes('e2-medium')(world); });
+  await pods.onboarding.onboard(GKE_INPUT);
+  await assert.rejects(pods.onboarding.setSettings('demo', { fallbackInstanceTypes: ['e2-medium'] }),
+    refusedWith(['fallback machine types are for VMs of unmanaged instance groups: the pods of a GKE cluster have no machine type of their own']));
+  for (const { store } of [group, pods]) assert.equal('fallbackInstanceTypes' in store.configs.get('demo'), false);
+  // No list is none to refuse: an empty one is accepted for them, as at their onboarding.
+  assert.deepEqual((await group.onboarding.setSettings('demo', { fallbackInstanceTypes: [] })).settings, { fallbackInstanceTypes: [] });
+  const neg = setup((world) => { withNeg(world); withTypes('e2-medium')(world); });
+  await neg.onboarding.onboard(INPUT);
+  await neg.onboarding.setSettings('demo', { fallbackInstanceTypes: ['e2-medium'] });
+  assert.deepEqual(neg.store.configs.get('demo').fallbackInstanceTypes, ['e2-medium']);
+  await assert.rejects(neg.onboarding.setSettings('demo', { fallbackInstanceTypes: ['e2-small'] }), refusedWith(['fallbackInstanceTypes: e2-small is the type of VM neg-vm']));
+});
+
+test('PUT settings: the fallback machine types of an asleep workload are set, its stopped VM read, and its next wake falls back to them', async () => {
+  const { w, store, core, onboarding } = setup(withTypes('e2-medium'));
+  await onboarding.onboard(INPUT);
+  w.vms['vm-a'].status = 'TERMINATED';
+  Object.assign(store.runs.get('demo'), { state: STATES.ASLEEP, stopped: ['vm-a'] });
+  w.changes.length = 0;
+  await onboarding.setSettings('demo', { fallbackInstanceTypes: ['e2-medium'] });
+  assert.deepEqual(store.configs.get('demo').fallbackInstanceTypes, ['e2-medium']);
+  assert.deepEqual([store.runs.get('demo').state, w.vms['vm-a'].status, w.changes], [STATES.ASLEEP, 'TERMINATED', []]);
+  // No capacity for its own type, once.
+  let refusals = 1;
+  w.on[`POST zones/${ZONE}/instances/vm-a/start`] = () => { if (refusals-- > 0) throw stockout(); };
+  assert.equal((await onboarding.wake('demo')).state, STATES.WAKING);
+  assert.equal((await core.wake('demo', 'wake-1')).state, STATES.AWAKE);
+  assert.deepEqual(w.changes, ['setMachineType vm-a e2-medium', 'start vm-a']);
+  assert.equal(w.vms['vm-a'].machineType, `${V1}/zones/${ZONE}/machineTypes/e2-medium`);
+  assert.deepEqual(store.runs.get('demo').instanceTypes, { 'vm-a': { from: 'e2-small', to: 'e2-medium' } });
+});
+
+test('PUT settings: a VM running on a fallback type is checked on its own type, the run\'s record; the list removed, the next stop still gives its own back', async () => {
+  const { w, store, onboarding } = setup(withTypes('e2-medium', 'e2-standard-2'));
+  await onboarding.onboard({ ...INPUT, fallbackInstanceTypes: ['e2-medium'] });
+  w.vms['vm-a'].machineType = `${V1}/zones/${ZONE}/machineTypes/e2-medium`;
+  store.runs.get('demo').instanceTypes = { 'vm-a': { from: 'e2-small', to: 'e2-medium' } };
+  // The type it runs on now is not its own: it stays in the list; its own is refused, as at the onboarding.
+  await onboarding.setSettings('demo', { fallbackInstanceTypes: ['e2-medium', 'e2-standard-2'] });
+  await assert.rejects(onboarding.setSettings('demo', { fallbackInstanceTypes: ['e2-small'] }), refusedWith(['fallbackInstanceTypes: e2-small is the type of VM vm-a']));
+  await onboarding.setSettings('demo', { fallbackInstanceTypes: [] });
+  const shown = await onboarding.show('demo');
+  assert.deepEqual([shown.fallbackInstanceTypes, shown.fallbacks], [undefined, [{ instance: 'vm-a', from: 'e2-small', to: 'e2-medium' }]]);
+  assert.deepEqual(store.runs.get('demo').instanceTypes, { 'vm-a': { from: 'e2-small', to: 'e2-medium' } });
+});
+
+test('PUT settings: a VM of the workload that is gone is not checked, as a group\'s VM that is gone at an onboarding; a read Google fails fails the request, nothing written', async () => {
+  const gone = setup(withTypes('e2-medium'));
+  await gone.onboarding.onboard(INPUT);
+  delete gone.w.vms['vm-a'];
+  await gone.onboarding.setSettings('demo', { fallbackInstanceTypes: ['e2-medium'] });
+  assert.deepEqual(gone.store.configs.get('demo').fallbackInstanceTypes, ['e2-medium']);
+  const failing = setup(withTypes('e2-medium'));
+  await failing.onboarding.onboard(INPUT);
+  failing.w.fail[`GET zones/${ZONE}/instances/vm-a`] = new GoogleError('Google: GET: 503 backend error', { code: 503 });
+  await assert.rejects(failing.onboarding.setSettings('demo', { fallbackInstanceTypes: ['e2-medium'] }), (err) => !(err instanceof Refusal) && /503/.test(err.message));
+  assert.equal('fallbackInstanceTypes' in failing.store.configs.get('demo'), false);
+});
+
+test('PUT settings: the other settings\' problems first, then the fallback machine types\', every one named', async () => {
+  const { onboarding } = setup();
+  await onboarding.onboard(INPUT);
+  await assert.rejects(onboarding.setSettings('demo', { fallbackInstanceTypes: 'e2-medium', hibernate: 'yes', waitSeconds: 30 }), refusedWith([
+    'settings: hibernate must be true, false or null', `settings: ${WAIT_FIXED}`, 'settings: fallbackInstanceTypes: must be a list of at most 5 machine types, such as e2-medium',
+  ]));
+});
+
+test('the onboarding and the settings change check the fallback machine types with the same functions, each text written once', async () => {
+  const source = await readFile(new URL('../src/onboarding.mjs', import.meta.url), 'utf8');
+  for (const text of ['machine types, such as e2-medium', 'is not a machine type name', 'is the type of VM', 'does not exist in zone ${zone}, where VM', 'fallback machine type ${type} has a GPU',
+    'a machine type of another series can be set only', 'a managed group\\\'s machine type is its template\\\'s', 'the pods of a GKE cluster have no machine type of their own']) {
+    assert.equal(source.split(text).length - 1, 1, text);
+  }
 });
 
 // --- Names and tags (the manager's rows, G2 plan 1) -----------------------------------------------------------------------

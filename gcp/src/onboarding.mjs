@@ -80,6 +80,7 @@ const FALLBACK_TYPES_MAX = 5;
 const CHANGEABLE_SERIES = new Set(['n1', 'f1', 'g1', 'n2', 'n2d', 'e2', 'c2', 'c2d', 'm1', 'm2', 't2d']);
 const MACHINE_TYPE = /^[a-z][a-z0-9]*(-[a-z0-9]+)+$/;
 const FALLBACK_REFUSAL_FOR_GROUPS = 'fallback machine types are for VMs of unmanaged instance groups: a managed group\'s machine type is its template\'s';
+const FALLBACK_REFUSAL_FOR_PODS = `fallback machine types are for VMs of unmanaged instance groups: the pods of a GKE cluster have no machine type of their own`;
 // A type's series: its name's first word, `custom-...` being N1's.
 const seriesOf = (type) => (type.startsWith('custom-') ? 'n1' : type.split('-')[0]);
 const MANAGED_GROUP_OWNER = /\/instanceGroupManagers\/([^/]+)$/;
@@ -555,6 +556,28 @@ export function createOnboarding({ store, compute, cloudsql, gke, urlmaps, regio
     return reasons;
   }
 
+  // A settings change's fallback machine types (`fallbackInstanceTypes`, AWS's name): what the onboarding checks, by its functions and in
+  // its words, on what the workload holds now. The list's form first, said as AWS's onboarder's (`settings: `); then, for an HTTP
+  // workload, a managed group and a GKE workload's pods are refused, and each of its VMs is read against each type: a stopped or a
+  // suspended one reads as a running one, so an asleep workload is checked as an awake one, and a VM that runs on a fallback type is
+  // checked on its own, the run's record. A VM that is gone is not checked, as a group's at an onboarding. A standalone workload's list
+  // is checked for its form alone, as its onboarding checks it.
+  async function fallbackChangeProblems(cfg, types) {
+    const form = fallbackTypesProblems(types, 'settings: fallbackInstanceTypes');
+    if (form.length || !types.length || isStandalone(cfg)) return form;
+    const backends = cfg.backends ?? [];
+    const reasons = [...(backends.some((b) => b.kind === 'mig') ? [FALLBACK_REFUSAL_FOR_GROUPS] : []), ...(backends.some(isPods) ? [FALLBACK_REFUSAL_FOR_PODS] : [])];
+    const vms = backends.filter((b) => b.kind === 'vm');
+    if (!vms.length) return reasons;
+    const recorded = (await store.getRun(cfg.workloadId))?.instanceTypes ?? {};
+    const machineTypes = new Map();
+    const checked = await Promise.all(vms.map(async ({ location, name }) => {
+      const vm = await compute.getInstance(location, name).catch(absent);
+      return vm ? fallbackProblems({ ...vm, name }, location, recorded[name]?.from ?? nameOf(vm.machineType ?? ''), machineTypes, types) : [];
+    }));
+    return [...reasons, ...checked.flat()];
+  }
+
   // The service's backends: what refuses them, and what the CLI tags: the VMs of unmanaged groups and the managed groups.
   // A managed group's own VMs are the group's to tag and to act on, but they must qualify all the same.
   async function backendsOf(service, others, fallbackTypes = []) {
@@ -637,7 +660,7 @@ export function createOnboarding({ store, compute, cloudsql, gke, urlmaps, regio
       reasons: [
         ...(problem ? [problem] : []),
         ...reasons,
-        ...(fallbackTypes.length ? [`fallback machine types are for VMs of unmanaged instance groups: the pods of a GKE cluster have no machine type of their own`] : []),
+        ...(fallbackTypes.length ? [FALLBACK_REFUSAL_FOR_PODS] : []),
         ...(holdsService ? [`Service ${place.namespace}/${place.service} of ${where} belongs to workload ${holdsService.holder}`] : []),
         ...(holdsOwner ? [`${owner.kind} ${place.namespace}/${owner.name} of ${where} belongs to workload ${holdsOwner.holder}`] : []),
       ],
@@ -1281,10 +1304,10 @@ export function createOnboarding({ store, compute, cloudsql, gke, urlmaps, regio
   }
 
   // AWS's settings action for a workload (manager-actions.mjs's): `hibernate` (null removes it), the settings of the levels (null gives
-  // the key back to the levels, its value without any level written for a router before G5), the rules (null: none) and the type (null:
-  // inherited). Every workload here is the CLI's or the manager's: no Terraform writes one, so none is refused as on AWS. `by` says who
-  // sets them, as a schedule's. A refusal names every problem, with nothing written; a workload offboarded meanwhile is a 404, never
-  // written back.
+  // the key back to the levels, its value without any level written for a router before G5), the rules (null: none), the type (null:
+  // inherited) and the fallback machine types (`fallbackInstanceTypes`: a list as the onboarding takes it, an empty one removes them).
+  // Every workload here is the CLI's or the manager's: no Terraform writes one, so none is refused as on AWS. `by` says who sets them,
+  // as a schedule's. A refusal names every problem, with nothing written; a workload offboarded meanwhile is a 404, never written back.
   const setSettings = async (id, { by, ...settings }) => answered(await manager.setWorkloadSettings({ workloadId: id, settings, by }));
 
   // The router level's own record, as its write reads it (never the reader's last one): a read that fails fails the request.
@@ -1340,7 +1363,12 @@ export function createOnboarding({ store, compute, cloudsql, gke, urlmaps, regio
     scheduleView: scheduleOf,
     settings: {
       routerProblems,
-      workloadProblems,
+      // The fallback machine types are no setting of the levels: checked as at the onboarding, after the others.
+      async workloadProblems(settings, cfg) {
+        if (!isObject(settings) || !Object.hasOwn(settings, 'fallbackInstanceTypes')) return workloadProblems(settings, cfg);
+        const { fallbackInstanceTypes, ...levels } = settings;
+        return [...workloadProblems(levels, cfg), ...(await fallbackChangeProblems(cfg, fallbackInstanceTypes))];
+      },
       // A configuration from before `inherits` is read as effectiveOf reads it (design section 4.1). Once it has `inherits`, it is the
       // CLI's, as an onboarding writes it.
       next(cfg, settings) {

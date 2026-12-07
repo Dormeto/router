@@ -15,6 +15,9 @@ import { STANDALONE_KEYS } from './settings-levels.mjs';
 
 // The check's period the estimates count: the default schedule's on AWS, Google Cloud's own (its controller-core.mjs's CHECK_SCHEDULE).
 export const CHECK_PERIOD_MS = 5 * 60_000;
+// A workload's fallback instance types, while it has some (Google Cloud's Workload says them the same way): a field beside `fallbacks`,
+// the types its instances run on now.
+const configuredFallbacks = (cfg) => (Array.isArray(cfg.fallbackInstanceTypes) && cfg.fallbackInstanceTypes.length ? { fallbackInstanceTypes: cfg.fallbackInstanceTypes } : {});
 // The setting each idle signal's threshold is.
 const SIGNAL_SETTINGS = { cpu: 'idleCpuPercent', network: 'idleNetworkBytes', metric: 'idleMetric' };
 
@@ -85,6 +88,7 @@ export function createStatus({ ec2, elbv2, cloudwatch, autoscaling, ecs, tagging
       consecutiveFailures: run.consecutiveFailures ?? 0,
       nextAttemptAt: iso(standaloneRetryAt(run, pauses)),
       fallbacks: fallbacksOf(run),
+      ...configuredFallbacks(cfg),
       wakeCount: run.wakeCount ?? 0,
       pendingWake: run.pendingWake === true,
       pauses,
@@ -150,6 +154,7 @@ export function createStatus({ ec2, elbv2, cloudwatch, autoscaling, ecs, tagging
       consecutiveFailures: run.consecutiveFailures ?? 0,
       nextAttemptAt: iso(nextAttemptAt(cfg, run)),
       fallbacks: fallbacksOf(run),
+      ...configuredFallbacks(cfg),
       wakeCount: run.wakeCount ?? 0,
       holders: run.holders ?? 0,
       pendingWake: run.pendingWake === true,

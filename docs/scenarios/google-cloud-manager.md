@@ -119,6 +119,11 @@ service: the manager calls it with an ID token of its command service account, w
   `{ "error": "x-dormeto-workload names no workload", "reason": "bad-request" }`.
 - **`status`'s `settings`** hold AWS's six keys (`idleMinutes`, `waitSeconds`, `drainSeconds`, `wakeTimeoutSeconds`,
   `maxHolders`, `failedRetrySeconds`), and `wakeMode` is beside them, at the top of the status, as on AWS.
+- **The fallback machine types after the onboarding.** Not released yet: router 0.46.0. The `settings` action of a workload
+  takes `fallbackInstanceTypes` beside the settings of the levels, as on AWS: a list of at most 5 machine types, an empty
+  one removing them, checked as at the onboarding (the [Compute Engine page](google-cloud-compute-engine.md#capacity-and-fallback-machine-types)
+  has the checks and their words) and answered in `problems` when refused. `status` carries `fallbackInstanceTypes` while
+  the workload has some, an HTTP or a standalone one, beside `fallbacks`, the types its VMs run on now.
 - **The manager's own actions say who asked**: a wake or a nap from the manager carries `by`, and its events the cause
   `manager`; a pause carries `by` too: the pause itself writes no event, and the wakes it starts write theirs, with the
   cause `pause` and its `by`.

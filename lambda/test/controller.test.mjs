@@ -2221,6 +2221,66 @@ test('settings: refused for a Terraform workload, an unknown one, or one offboar
   assert.deepEqual(writes, [{ mustExist: true }]);
 });
 
+// --- A workload's fallback instance types after its onboarding (failures design, R7a) ----------------------------------------
+
+const FALLBACK_TEXT = 'settings: fallbackInstanceTypes: must be a list of at most 5 EC2 instance types, such as t3a.medium';
+
+test('settings of a workload: its fallback instance types, set while it sleeps, are what its next wake falls back to; an empty list removes them', async () => {
+  const s = setup({ run: { state: STATES.ASLEEP }, instance: 'stopped', target: 'waker', healthy: 0, cfg: testConfig({ source: 'manager' }) });
+  const [id] = s.cfg.instanceIds;
+  const set = await s.handler({ action: 'settings', workloadId: 'demo', settings: { fallbackInstanceTypes: ['t3a.medium', 'm5.large'] }, by: 'ana' });
+  assert.deepEqual([set.level, set.settings], ['workload', { fallbackInstanceTypes: ['t3a.medium', 'm5.large'] }]);
+  // A list turns the inherited hibernation off, as one given at the onboarding.
+  assert.deepEqual([set.hibernation.hibernate, set.hibernation.from], [false, 'fallback-types']);
+  const written = await s.store.getConfig('demo');
+  assert.deepEqual([written.fallbackInstanceTypes, written.appTargetGroupArn, written.idleMinutes], [['t3a.medium', 'm5.large'], s.cfg.appTargetGroupArn, 15]);
+  assert.equal('inherits' in written, false);
+  assert.deepEqual(s.ec2.state.types[id], 't3.medium', 'nothing is changed on the stopped instance');
+  assert.deepEqual((await s.handler({ action: 'status', workloadId: 'demo' })).fallbackInstanceTypes, ['t3a.medium', 'm5.large']);
+
+  // Its wake: no capacity for its own type, started on the first of the list.
+  Object.assign(s.store.state.run, { state: STATES.WAKING, wakeId: 'w1', wakeStartedAt: s.clock.now() });
+  const start = s.ec2.startInstances;
+  s.ec2.startInstances = async (input) => {
+    if (s.ec2.state.types[id] === 't3.medium') throw capacityError('t3.medium');
+    s.clock.onSleep(() => { s.elbv2.state.healthy = 1; });
+    return start(input);
+  };
+  assert.equal((await s.handler({ action: 'wake', workloadId: 'demo', wakeId: 'w1' })).state, STATES.AWAKE);
+  assert.equal(s.ec2.state.types[id], 't3a.medium');
+
+  // Removed while an instance runs on one: the run's record stays, for the next stop to give its own type back.
+  const removed = await s.handler({ action: 'settings', workloadId: 'demo', settings: { fallbackInstanceTypes: [] }, by: 'ana' });
+  assert.deepEqual([removed.settings, removed.hibernation.from], [{ fallbackInstanceTypes: [] }, 'default']);
+  assert.equal('fallbackInstanceTypes' in (await s.store.getConfig('demo')), false);
+  const shown = await s.handler({ action: 'status', workloadId: 'demo' });
+  assert.equal('fallbackInstanceTypes' in shown, false);
+  assert.deepEqual(shown.fallbacks, [{ instance: id, from: 't3.medium', to: 't3a.medium' }]);
+  s.ec2.startInstances = start;
+  await s.handler({ action: 'nap', workloadId: 'demo' });
+  assert.equal(s.ec2.state.types[id], 't3.medium');
+});
+
+test('settings of a workload: fallback instance types that are no list of at most 5 EC2 instance types answer the onboarding\'s problem, nothing written', async () => {
+  const s = setup({ run: { state: STATES.AWAKE }, cfg: testConfig({ source: 'manager', fallbackInstanceTypes: ['m5.large'] }) });
+  for (const value of [['t3a.medium', 'not a type'], ['a.b', 'c.d', 'e.f', 'g.h', 'i.j', 'k.l'], 't3a.medium', null]) {
+    assert.deepEqual(await s.handler({ action: 'settings', workloadId: 'demo', settings: { fallbackInstanceTypes: value, hibernate: false }, by: 'ana' }), { problems: [FALLBACK_TEXT] }, JSON.stringify(value));
+  }
+  const kept = await s.store.getConfig('demo');
+  assert.deepEqual([kept.fallbackInstanceTypes, 'hibernate' in kept], [['m5.large'], false]);
+  // The router's level has none: the key is a workload's.
+  assert.deepEqual((await s.handler({ action: 'settings', settings: { fallbackInstanceTypes: ['t3a.medium'] }, by: 'ana' })).problems, ['settings: unknown setting fallbackInstanceTypes']);
+});
+
+test('settings of a workload Terraform wrote: its fallback instance types are refused, naming the module\'s variable', async () => {
+  const s = setup({ run: { state: STATES.AWAKE } });
+  await assert.rejects(s.handler({ action: 'settings', workloadId: 'demo', settings: { fallbackInstanceTypes: ['t3a.medium'] }, by: 'ana' }),
+    { message: 'workload demo was written by Terraform: set fallback_instance_types in its workload module' });
+  const refused = await s.handler({ action: 'settings', workloadId: 'demo', settings: { fallbackInstanceTypes: ['t3a.medium'] }, by: 'ana', refusals: true });
+  assert.deepEqual(refused, { refused: { code: 'conflict', message: 'workload demo was written by Terraform: set fallback_instance_types in its workload module' } });
+  assert.equal('fallbackInstanceTypes' in (await s.store.getConfig('demo')), false);
+});
+
 test('status gives the hibernation: the resolution, each level, the instances EC2 describes, freshBoot (hibernation)', async () => {
   const readAt = 1_700_000_000_000 - 120_000;
   const s = setup({ run: { state: STATES.ASLEEP, freshBoot: true }, instance: 'stopped', target: 'waker', managerSettings: managerSays(false, readAt) });

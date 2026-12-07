@@ -84,6 +84,10 @@ There is no early failure check for instances: a wake that never gets a healthy 
     request.
 - **Fallback instance types** need `ec2:ModifyInstanceAttribute` in the router's role and `DmtRouterBoundary` (router
   0.25.0). They apply to loose instances only, never to an Auto Scaling group's launch template.
+- **Fallback instance types after the onboarding.** Not released yet: router 0.46.0. A workload the manager onboarded takes
+  a new list from the controller's `settings` action (`fallbackInstanceTypes`, at most 5, in order; an empty list removes
+  them), awake or asleep: its next wake reads it. A Terraform workload's list stays `fallback_instance_types` in its
+  module. The [README](../../README.md) has the check and the answers.
 
 ## Setup
 

@@ -209,10 +209,11 @@ export function createManagerActions({
   }
 
   // A workload's settings: hibernate (null removes it), the settings of the levels (null gives the key back to them), its rules (null:
-  // none) and its type (null: inherited). Its problems answered, nothing written.
+  // none), its type (null: inherited) and its fallback instance or machine types (an empty list: none), which a cloud may check at
+  // its provider. Its problems answered, nothing written.
   async function setWorkloadSettings({ workloadId, settings: sent, by }) {
     const cfg = await find(workloadId);
-    const problems = [...(await guard('settings', { workloadId, cfg, settings: sent })), ...settings.workloadProblems(sent, cfg)];
+    const problems = [...(await guard('settings', { workloadId, cfg, settings: sent })), ...(await settings.workloadProblems(sent, cfg))];
     if (problems.length) return { problems };
     const next = settings.next(cfg, sent);
     const levels = await settings.levels();

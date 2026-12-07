@@ -588,7 +588,17 @@ network endpoint groups, gives a VM other machine types to run on:
   changing the machine type of a stopped VM; any other is refused with Google's rule. A managed group is refused,
   `fallback machine types are for VMs of unmanaged instance groups: a managed group's machine type is its template's`, and so are GKE
   pods, `fallback machine types are for VMs of unmanaged instance groups: the pods of a GKE cluster have no machine type of their own`.
-  The list can't be changed after the onboarding.
+- **Changed after the onboarding.** Not released yet: router 0.46.0. `PUT /v1/workloads/{id}/settings` and the manager's `settings`
+  action take `fallbackInstanceTypes`, a list as the onboarding's, an empty one removing them. It is no setting of the levels: the
+  answer's `settings` say it back, and its `hibernation` the resolution with it. The onboarding's functions check it, in the
+  onboarding's words, on what the workload holds now: the list's form first (`settings: fallbackInstanceTypes: must be a list of at
+  most 5 machine types, such as e2-medium`), then each VM of the workload against each type, a managed group and GKE pods refused as
+  above. The problems are the route's 400 `bad-request` with `problems`, and the action's `{ "problems": […] }`, with nothing written.
+  A sleeping workload is checked as an awake one: a stopped or a suspended VM reads the same, and nothing is changed at Google; its
+  next wake reads the new list. A VM that runs on a fallback type is checked on its own type, the run's record, and keeps the type it
+  runs on until its next stop, also once the list is removed. A VM that no longer exists is not checked, as a group's at an
+  onboarding. A standalone workload's list is checked for its form alone, as at its onboarding. The reads are the onboarding's
+  (`compute.instances.get`, `compute.machineTypes.get`): the router's role gains nothing.
 - **The record.** The run's `instanceTypes` (`{<vm>: {from, to}}`), the log `InstanceTypeFallback`, and `fallbacks` in the `AWAKE`
   event; `dormeto gcp workloads show` names the type a VM runs on. The Workload view and the offboarding's answer list them in AWS's
   shape, `fallbacks: [{instance, from, to}]`, while a VM runs on one. The Firestore run is durable, so no label keeps the own type.

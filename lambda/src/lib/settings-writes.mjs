@@ -39,10 +39,10 @@ const awsInherits = (cfg) => {
 const awsBuiltIns = (cfg) => builtInSettingsOf(cfg);
 
 // A workload's configuration with `settings` written over it: hibernate (null removes the key), the settings of §4 (null gives
-// the key back to the levels: its built-in value stays written for an older router), its rules (null: none) and its type
-// (null: inherited). `inherits` is written when a setting of §4 is sent. A cloud passes its own reading of a configuration
-// from before `inherits` (`inheritsOf`) and its own built-in values (`builtIns`), AWS's by default. The configuration given is
-// not changed.
+// the key back to the levels: its built-in value stays written for an older router), its rules (null: none), its type
+// (null: inherited) and its fallback instance or machine types (an empty list: none). `inherits` is written when a setting
+// of §4 is sent. A cloud passes its own reading of a configuration from before `inherits` (`inheritsOf`) and its own built-in
+// values (`builtIns`), AWS's by default. The configuration given is not changed.
 export function withSettings(cfg, settings, { inheritsOf = awsInherits, builtIns = awsBuiltIns } = {}) {
   const next = { ...cfg };
   if (Object.hasOwn(settings, 'hibernate')) {
@@ -66,6 +66,11 @@ export function withSettings(cfg, settings, { inheritsOf = awsInherits, builtIns
     next.inherits = keys.filter((key) => inherits.has(key));
   }
   for (const key of RULE_KEYS) if (Object.hasOwn(settings, key)) next[key] = settings[key] ?? [];
+  // No setting of the levels: the list where a wake reads it, as an onboarding writes it; an empty one removes the key.
+  if (Object.hasOwn(settings, 'fallbackInstanceTypes')) {
+    if (settings.fallbackInstanceTypes.length) next.fallbackInstanceTypes = settings.fallbackInstanceTypes;
+    else delete next.fallbackInstanceTypes;
+  }
   if (Object.hasOwn(settings, 'type')) {
     if (settings.type === null) delete next.type;
     else next.type = settings.type;

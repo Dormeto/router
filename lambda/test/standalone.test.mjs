@@ -759,3 +759,19 @@ test('final review (plan 5), M7: the shared check rules export only what the rou
   const shared = await import('../src/lib/standalone-check.mjs');
   assert.equal('idleNotBeforeOf' in shared, false);
 });
+
+test('a standalone workload\'s fallback instance types: set by the settings action as at its onboarding, shown by its status while it has some', async () => {
+  const s = setup({ state: 'stopped' });
+  assert.equal('fallbackInstanceTypes' in await s.handler({ action: 'status', workloadId: ID }), false);
+  const set = await s.handler({ action: 'settings', workloadId: ID, settings: { fallbackInstanceTypes: ['t3a.medium'] }, by: 'ana' });
+  assert.deepEqual([set.settings, set.hibernation.from], [{ fallbackInstanceTypes: ['t3a.medium'] }, 'fallback-types']);
+  assert.deepEqual((await s.store.getConfig(ID)).fallbackInstanceTypes, ['t3a.medium']);
+  const status = await s.handler({ action: 'status', workloadId: ID });
+  assert.deepEqual(status.fallbackInstanceTypes, ['t3a.medium']);
+  // After `fallbacks`, the types in use.
+  assert.equal(Object.keys(status).indexOf('fallbackInstanceTypes'), Object.keys(status).indexOf('fallbacks') + 1);
+  assert.deepEqual(await s.handler({ action: 'settings', workloadId: ID, settings: { fallbackInstanceTypes: 'x' }, by: 'ana' }),
+    { problems: ['settings: fallbackInstanceTypes: must be a list of at most 5 EC2 instance types, such as t3a.medium'] });
+  await s.handler({ action: 'settings', workloadId: ID, settings: { fallbackInstanceTypes: [] }, by: 'ana' });
+  assert.equal('fallbackInstanceTypes' in await s.store.getConfig(ID), false);
+});

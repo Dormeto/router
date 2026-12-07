@@ -139,6 +139,20 @@ wakes, requests wait `failed_retry_seconds`, doubled after each consecutive fail
 workload is back to sleep with its failure. A failed workload whose backends run without a healthy target is stopped
 once its idle window has passed (unless paused), so a failure never keeps paying.
 
+**Fallback instance types after the onboarding.** Not released yet: router 0.46.0. The controller's `settings` action
+takes a workload's `fallbackInstanceTypes`, an ordered list of at most 5 EC2 instance types; an empty list removes them.
+The function that checks them at the onboarding checks them here, and refuses in its words, answered in `problems` with
+nothing written: `settings: fallbackInstanceTypes: must be a list of at most 5 EC2 instance types, such as t3a.medium`
+(`null` is no list). The list is written in the workload's configuration, where its next wake reads it, whatever its
+state: nothing is read or changed on the instances, so a sleeping workload takes it as an awake one. As at the
+onboarding, no kind of backend is refused, for an HTTP or a standalone workload: the list is for the workload's own EC2
+instances, and a workload without one never uses it. A workload Terraform wrote is refused (`conflict`): `workload <id>
+was written by Terraform: set fallback_instance_types in its workload module`. A list removed while an instance runs on
+one of its types changes nothing for that instance: its next stop gives it its own type back. The answer is the
+settings action's, `{ level, settings, hibernation, resolved }`: `settings` says the list back, and `hibernation` its
+resolution, `fallback-types` while the workload has a list and no `hibernate` of its own. `status` answers
+`fallbackInstanceTypes` while the workload has some, beside `fallbacks`, the types its instances run on now.
+
 **State history (router 0.26.0):** each state change dates the run (`stateAt`, in summaries and the status) with the
 instant of its `Workload state changed` event, and an event of a nap or a wake asked from the manager says who (`by`).
 The manager keeps the history from these events and fills a lost one from the next check (the same instant names the

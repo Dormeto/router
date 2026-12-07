@@ -247,3 +247,30 @@ test('final review (plan 5), M3: the status names a Cloud SQL companion that has
   assert.deepEqual(status.backends.map((b) => [b.kind, b.id, b.companion ?? false]), [['instance', 'batch', false], ['cloudsql-instance', 'batch', true]]);
   assert.deepEqual(t.routeCalls(), []);
 });
+
+test('a standalone workload\'s fallback machine types: set by its settings as at its onboarding, their names checked; its Workload and its status show them while it has some', async () => {
+  const t = world();
+  await t.call('POST', '/v1/workloads', { resource: VM, id: 'batch' });
+  const none = (await t.act({ action: 'status', workloadId: 'batch' })).body;
+  assert.equal(Object.hasOwn(none, 'fallbackInstanceTypes'), false);
+  const set = await t.call('PUT', '/v1/workloads/batch/settings', { fallbackInstanceTypes: ['e2-medium', 'e2-standard-2'], by: 'ops' });
+  assert.deepEqual([set.status, set.body.settings, set.body.hibernation.from], [200, { fallbackInstanceTypes: ['e2-medium', 'e2-standard-2'] }, 'fallback-types']);
+  assert.deepEqual(t.store.configs.get('batch').fallbackInstanceTypes, ['e2-medium', 'e2-standard-2']);
+  assert.deepEqual((await t.call('GET', '/v1/workloads/batch')).body.fallbackInstanceTypes, ['e2-medium', 'e2-standard-2']);
+  const status = (await t.act({ action: 'status', workloadId: 'batch' })).body;
+  assert.deepEqual(status.fallbackInstanceTypes, ['e2-medium', 'e2-standard-2']);
+  // After `fallbacks`, the types in use; the other keys as before.
+  assert.deepEqual(Object.keys(status).filter((key) => key !== 'fallbackInstanceTypes'), Object.keys(none));
+  assert.equal(Object.keys(status).indexOf('fallbackInstanceTypes'), Object.keys(status).indexOf('fallbacks') + 1);
+  // Its onboarding checks the list's form, and so does the change, in the same words.
+  for (const [list, problem] of [[['E2 Medium'], 'settings: fallbackInstanceTypes: "E2 Medium" is not a machine type name'], ['e2-medium', 'settings: fallbackInstanceTypes: must be a list of at most 5 machine types, such as e2-medium']]) {
+    const onboarding = await t.call('POST', '/v1/workloads', { resource: SQL, id: 'orders', settings: { fallbackInstanceTypes: list } });
+    assert.deepEqual([onboarding.status, onboarding.body.error], [400, problem]);
+    const refused = await t.call('PUT', '/v1/workloads/batch/settings', { fallbackInstanceTypes: list });
+    assert.deepEqual([refused.status, refused.body.problems], [400, [problem]]);
+  }
+  assert.deepEqual(t.store.configs.get('batch').fallbackInstanceTypes, ['e2-medium', 'e2-standard-2']);
+  await t.call('PUT', '/v1/workloads/batch/settings', { fallbackInstanceTypes: [] });
+  assert.equal('fallbackInstanceTypes' in t.store.configs.get('batch'), false);
+  assert.equal(t.routeCalls().length, 0);
+});

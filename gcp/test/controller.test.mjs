@@ -607,6 +607,33 @@ test('PUT /v1/workloads/:id/settings: AWS\'s answer; a level\'s refusal: 400 wit
   for (const body of ['{', '[]']) assert.equal((await call('PUT', '/v1/workloads/demo/settings', body)).status, 400);
 });
 
+test('PUT /v1/workloads/:id/settings: the fallback machine types under AWS\'s name: set, shown by the Workload, removed by an empty list; refused as at the onboarding: 400 with the problems', async () => {
+  const { call, store } = api((w) => { w.machineTypes['e2-medium'] = { name: 'e2-medium', memoryMb: 4096 }; });
+  await call('POST', '/v1/workloads', INPUT);
+  const res = await call('PUT', '/v1/workloads/demo/settings', { fallbackInstanceTypes: ['e2-medium'], by: 'ops' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body, {
+    level: 'workload',
+    settings: { fallbackInstanceTypes: ['e2-medium'] },
+    hibernation: { hibernate: false, from: 'fallback-types', workload: null, router: null, manager: null },
+    resolved: { settings: DEFAULT_SETTINGS, settingsFrom: DEFAULT_FROM, type: { name: 'instance', from: 'backends' } },
+  });
+  assert.deepEqual((await call('GET', '/v1/workloads/demo')).body.fallbackInstanceTypes, ['e2-medium']);
+  const before = structuredClone(store.configs.get('demo'));
+  for (const [list, problems] of [
+    [['e2-small', 'e2-nothere'], ['fallbackInstanceTypes: e2-small is the type of VM vm-a', 'fallback machine type e2-nothere does not exist in zone europe-west1-b, where VM vm-a is: name a type of that zone']],
+    ['e2-medium', ['settings: fallbackInstanceTypes: must be a list of at most 5 machine types, such as e2-medium']],
+  ]) {
+    const refused = await call('PUT', '/v1/workloads/demo/settings', { fallbackInstanceTypes: list });
+    assert.equal(refused.status, 400);
+    assert.deepEqual(refused.body, { error: problems.join('; '), reason: 'bad-request', problems });
+  }
+  assert.deepEqual(store.configs.get('demo'), before);
+  const removed = await call('PUT', '/v1/workloads/demo/settings', { fallbackInstanceTypes: [] });
+  assert.deepEqual([removed.status, removed.body.settings, removed.body.hibernation.from], [200, { fallbackInstanceTypes: [] }, 'default']);
+  assert.equal(Object.hasOwn((await call('GET', '/v1/workloads/demo')).body, 'fallbackInstanceTypes'), false);
+});
+
 test('GET /v1/workloads/:id: each setting resolved, where it comes from, the type and the rules', async () => {
   const { call, store } = api();
   await call('POST', '/v1/workloads', { ...INPUT, settings: { noWakeRules: [{ name: 'health', pathPrefixes: ['/health'] }] } });

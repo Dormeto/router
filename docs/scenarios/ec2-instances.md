@@ -88,6 +88,12 @@ There is no early failure check for instances: a wake that never gets a healthy 
   a new list from the controller's `settings` action (`fallbackInstanceTypes`, at most 5, in order; an empty list removes
   them), awake or asleep: its next wake reads it. A Terraform workload's list stays `fallback_instance_types` in its
   module. The [README](../../README.md) has the check and the answers.
+- **A forced offboarding leaves the instances stopped.** Not released yet: router 0.46.0. The onboarder's `offboard` with
+  `force: true` offboards an asleep or failed workload without waking it: the rules, the waker target group, the tags
+  and the stored items go, and the instances stay stopped, since the onboarder's role starts none. The answer names each
+  under `left` and says what to do under `notGivenBack`: `instance i-0aaa is stopped: start it`, or `instance i-0aaa is
+  stopped, hibernated: start it`; the instances still on a fallback type are under `fallbacks`.
+  The [README](../../README.md) has the answer, the two states refused and the check's hold.
 
 ## Setup
 

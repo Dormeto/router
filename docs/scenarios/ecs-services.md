@@ -84,6 +84,13 @@ A nap took 34–70 s.
   address do not.
 - **One workload per service**, since the tag holds one workload id.
 - **Long stop timeouts.** The nap waits at most 5 minutes for the tasks to stop.
+- **A forced offboarding leaves the service at 0.** Not released yet: router 0.46.0. The onboarder's `offboard` with
+  `force: true` offboards an asleep or failed workload without waking it. The onboarder's role cannot set a desired count
+  or a scalable target, so the service stays as the nap left it, and the answer names it under `left`, with the count
+  and the scalable target the nap recorded, and says what to put back under `notGivenBack`: `ECS service shop/shop-svc
+  is at 0 tasks, its scalable target at a minimum of 0 with its scaling suspended: set its desired count back to 2 and
+  the target's minimum to 1, and resume its scaling`.
+  The [README](../../README.md) has the answer, the two states refused and the check's hold.
 
 ## Setup
 

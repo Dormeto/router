@@ -207,6 +207,12 @@ at all, it never naps on idle: schedules and people only.
   and writes the workload's configuration: no waker target group, no rule. Offboarding removes the tags and the
   configuration; it needs the workload awake, unless its resource is gone (deleted, or its tag removed), when it is
   offboarded in any state and its step says what it skipped.
+- **A forced offboarding.** Not released yet: router 0.46.0. The onboarder's `offboard` with `force: true` offboards an
+  asleep or failed standalone workload without waking it: the tags and the configuration go, the resource and its
+  databases stay down, and the answer names them under `left`, with what to put back under `notGivenBack` (an instance
+  or a database to start, a group's sizes and processes, a service's desired count and scalable target). A wake or a nap
+  in flight is refused even so: `cannot offboard <id>: it is <WAKING or NAPPING>, try again once it is done`.
+  The [README](../../README.md) has the answer, the two states refused and the check's hold.
 - **Terraform:** the `workload` module takes `resource_arn` in place of `app_target_group_arn` (one of the two), the
   settings `idle_minutes`, `wake_timeout_seconds`, `idle_cpu_percent`, `idle_network_bytes`, `idle_metric`, `hibernate`,
   `type`, `fallback_instance_types` and `databases`; the waker's settings are refused with it. Tag the resource and its

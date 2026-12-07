@@ -15,6 +15,7 @@ import { checkRights } from './kube-access.mjs';
 import { IDLE_KEYS, SCALAR_KEYS, STANDALONE_KEYS, defaultsProblems, notForKind, resourceKindOf } from './settings-levels.mjs';
 import { isResourceOf, isStandalone } from './backends.mjs';
 import { fallbackTypesProblems } from './hibernation.mjs';
+import { BUSY_STATES, busyText, leftDown, nameOf, napRecords } from './forced-offboard.mjs';
 import { Refusal, refused } from './refusal.mjs';
 
 const WORKLOAD_TAG = 'dormeto:workload';
@@ -684,7 +685,7 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
 
   // Offboarding a standalone workload: the tags this onboarding added (recorded, or still carrying its marker on the resource and the
   // databases), then the record. Nothing else was added.
-  async function cleanStandalone(workloadId, { resourceArn, databases = [], tagged = [] }) {
+  async function cleanStandalone(workloadId, { resourceArn, databases = [], tagged = [] }, last = async () => {}) {
     const steps = [];
     // A work answers false (skipped), a detail (done), or { skipped: true, detail } (skipped, with what it skipped).
     const run = async (stepName, work) => {
@@ -720,6 +721,7 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
     await run('workload configuration', async () => {
       if (steps.some((x) => x.status === 'failed')) return false;
       if (!(await store.getConfig(workloadId)) && !(await store.getRun(workloadId))) return false;
+      await last();
       await store.deleteWorkload(workloadId);
       return true;
     });
@@ -951,7 +953,7 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
 
   // Remove the instrumentation, step by step, each step going on whatever the others did: rules first (traffic stays on
   // the application), then the waker target group (in use by rules until then), the permission, the tags, the workload.
-  async function clean(workloadId, targetGroupArn, databases = [], tagged = [], kubernetes = null) {
+  async function clean(workloadId, targetGroupArn, databases = [], tagged = [], kubernetes = null, last = async () => {}) {
     const steps = [];
     const run = async (name, work) => {
       try {
@@ -1043,6 +1045,7 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
       // An incomplete offboarding keeps what it needs to finish when run again.
       if (steps.some((x) => x.status === 'failed')) return false;
       if (!(await store.getConfig(workloadId)) && !(await store.getRun(workloadId))) return false;
+      await last();
       await store.deleteWorkload(workloadId);
       return true;
     });
@@ -1063,7 +1066,58 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
     }
   }
 
-  async function offboard({ workloadId, by }) {
+  // `last`: a look at the run before the stored items go (clean's and cleanStandalone's).
+  const cleaned = (workloadId, cfg, last) => (isStandalone(cfg)
+    ? cleanStandalone(workloadId, cfg, last)
+    : clean(workloadId, cfg?.appTargetGroupArn, cfg?.databases, cfg?.tagged, cfg?.kubernetes, last));
+  const incomplete = (workloadId, failed) => new Error(`offboard of ${workloadId} incomplete: ${failed.map((s) => `${s.name}: ${s.detail}`).join('; ')}`);
+
+  // With force, each Kubernetes owner the nap scaled to 0 gets its replicas back (KEDA unpaused), as without it, but with no wait for a
+  // healthy pod, and one that cannot be given back (the cluster no longer answers, the owner is gone) is named and stops nothing.
+  // `given`: the ids of those given back.
+  async function giveBackReplicas(run) {
+    const records = (napRecords(run).records ?? []).filter((r) => r.kind === 'k8s');
+    const given = [];
+    const kept = [];
+    for (const record of records) await wakeK8s({ kubernetesOf }, record).then(() => given.push(record), (err) => kept.push(`${nameOf(record)}: ${err.message}`));
+    const detail = [given.map((r) => `${nameOf(r)}: ${Math.max(1, r.replicas ?? 0)} replicas`).join(', '), kept.join('; ')].filter(Boolean).join('; ');
+    return { step: { name: 'restore replicas', status: kept.length ? 'failed' : given.length ? 'done' : 'skipped', ...(detail ? { detail } : {}) }, given: given.map((r) => r.id) };
+  }
+
+  // A forced offboarding (lib/forced-offboard.mjs): a workload that is down, ASLEEP or FAILED, is offboarded as it is. Everything
+  // the onboarding added goes, as for an awake one; its backends stay down (the role starts nothing), named in the answer from the
+  // run's record with what their owner puts back. Only a Kubernetes owner's replicas are given back: the role reaches the cluster.
+  async function offboardForced(workloadId, cfg, run, by) {
+    if (BUSY_STATES.includes(run.state)) throw new Refusal('conflict', busyText(workloadId, run.state));
+    // Claimed on its run, for the state read: the check then leaves it alone, and a wake or a nap that started since the read is seen.
+    if (!(await store.transition(workloadId, { cond: { state: run.state }, set: { offboardingAt: now() } }))) {
+      const moved = (await store.getRun(workloadId))?.state;
+      throw new Refusal('conflict', BUSY_STATES.includes(moved) ? busyText(workloadId, moved) : `cannot offboard ${workloadId}: it is no longer ${run.state} but ${moved ?? 'gone'}, try again`);
+    }
+    const replicas = cfg?.kubernetes ? await giveBackReplicas(run) : null;
+    // A wake still starts at a request until the switch is given back, and at the manager's word: the run is read again once the
+    // instrumentation is gone, before the stored items go. A wake in flight keeps them (asked again once it ended); a workload it
+    // brought up has nothing left down.
+    let state = run.state;
+    const steps = [...(replicas ? [replicas.step] : []), ...await cleaned(workloadId, cfg, async () => {
+      state = (await store.getRun(workloadId))?.state ?? state;
+      if (BUSY_STATES.includes(state)) throw new Error(`it is ${state}`);
+    })];
+    if (BUSY_STATES.includes(state)) throw new Refusal('conflict', busyText(workloadId, state));
+    const said = steps.map((s) => `${s.name} ${s.status}`);
+    // Replicas not given back stop nothing: the answer names their owner.
+    const failed = steps.filter((s) => s.status === 'failed' && s !== replicas?.step);
+    if (failed.length || state === 'AWAKE') {
+      log.info('Offboarded', { workloadId, by, steps: said });
+      if (failed.length) throw incomplete(workloadId, failed);
+      return { steps };
+    }
+    const { left, notGivenBack, fallbacks } = leftDown(run, { workloadId, given: replicas?.given });
+    log.warn('Offboarded', { workloadId, by, force: true, steps: said, left: left.map(nameOf) });
+    return { steps, left, ...(notGivenBack.length ? { notGivenBack } : {}), ...(fallbacks.length ? { fallbacks } : {}) };
+  }
+
+  async function offboard({ workloadId, by, force }) {
     const cfg = await store.getConfig(workloadId);
     if (cfg && !cfg.source) throw new Refusal('conflict', `cannot offboard ${workloadId}: written by Terraform, remove its workload module instead`);
     const run = await store.getRun(workloadId);
@@ -1073,14 +1127,15 @@ export function createOnboarding({ elbv2, ec2, autoscaling, ecs, rds, lambda, st
     // whose resource is gone (the check's mark) cannot be woken: it is offboarded in any state (findings-final-2.md).
     const restore = cfg?.kubernetes && ['ASLEEP', 'FAILED'].includes(run?.state);
     const gone = isStandalone(cfg) && run?.resourceMissing === true;
+    // `force: true`, the boolean: a workload that is down goes as it is. An awake one, and one whose resource is gone, as without it.
+    if (force === true && run && run.state !== 'AWAKE' && !gone) return offboardForced(workloadId, cfg, run, by);
     if (run && run.state !== 'AWAKE' && !restore && !gone) throw new Refusal('conflict', `cannot offboard ${workloadId}: it is ${run.state}, wake it first`);
     const first = restore ? [await restoreReplicas(cfg, run)] : [];
     // Replicas not given back: the switch stays, so requests keep reaching the waker (run it again).
-    const cleaned = () => (isStandalone(cfg) ? cleanStandalone(workloadId, cfg) : clean(workloadId, cfg?.appTargetGroupArn, cfg?.databases, cfg?.tagged, cfg?.kubernetes));
-    const steps = first.some((x) => x.status === 'failed') ? first : [...first, ...await cleaned()];
+    const steps = first.some((x) => x.status === 'failed') ? first : [...first, ...await cleaned(workloadId, cfg)];
     const failed = steps.filter((s) => s.status === 'failed');
     log.info('Offboarded', { workloadId, by, steps: steps.map((s) => `${s.name} ${s.status}`) });
-    if (failed.length) throw new Error(`offboard of ${workloadId} incomplete: ${failed.map((s) => `${s.name}: ${s.detail}`).join('; ')}`);
+    if (failed.length) throw incomplete(workloadId, failed);
     return { steps };
   }
 

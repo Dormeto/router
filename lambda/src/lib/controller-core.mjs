@@ -16,6 +16,7 @@ import {
   RELEASED_REMOVE, failedWakeDecision, failureKept, idleDecision, idleRecheck as recheckIdle, napWindowNow, releaseCause, releaseFailedChange, retryDue, retryHeldChange, warnResourceMissing,
 } from './standalone-check.mjs';
 import { createPauses, pauseHolds } from './pauses.mjs';
+import { beingOffboarded } from './forced-offboard.mjs';
 import { createWakeWatch, unhealthyError } from './wake-watch.mjs';
 import { describeStopped } from './stopped.mjs';
 import { revertInstanceTypes } from './capacity.mjs';
@@ -547,6 +548,9 @@ export function createController({
       })) ?? store.getRun(workloadId);
     }
     if (![STATES.AWAKE, STATES.ASLEEP, STATES.FAILED].includes(run.state)) return run;
+    // Down and claimed by a forced offboarding (the onboarder's mark, lib/forced-offboard.mjs): its rules are given back while its
+    // backends stay down, so nothing is inferred from them, no route is repaired and it is not woken for its rules, while the claim holds.
+    if (run.state !== STATES.AWAKE && beingOffboarded(run, now())) return run;
 
     const backends = await managedBackends(cfg, ctx?.scope);
     seen.backends = backends;
@@ -633,6 +637,9 @@ export function createController({
       // until the rule is instrumented or removed). A target group without any rule has no such rule: no wake.
       const ruleIssues = found.issues.filter((i) => i.arn);
       if (run.state === STATES.ASLEEP && ruleIssues.length) {
+        // A forced offboarding that claimed the run since this check read it: those are the rules it gave back.
+        const latest = await store.getRun(workloadId);
+        if (beingOffboarded(latest, now())) return latest;
         log.warn('WokenForRuleIssues', { workloadId, issues: reasons(ruleIssues) });
         await forceWake(workloadId, 'dormeto', 'rule-issues');
         return (await store.getRun(workloadId)) ?? run;
@@ -641,7 +648,9 @@ export function createController({
       // backend does not serve, so the issues do not hold the instrumented rules back from the waker.
       // A nap or a wake that started since this check read the run (a scheduled nap it asked for itself, a visitor's
       // wake) owns the route: writing the state read before it would undo its switch. The next check repairs what is left.
-      const moved = (switching || kubeRouted(cfg)) && (await store.getRun(workloadId))?.state !== run.state;
+      // So does a forced offboarding that claimed the run since.
+      const latest = switching || kubeRouted(cfg) ? await store.getRun(workloadId) : run;
+      const moved = latest?.state !== run.state || (run.state !== STATES.AWAKE && beingOffboarded(latest, now()));
       const repaired = moved ? [] : await routeTo(cfg, expected, { found, allowIssues: expected === 'waker', wait: false });
       if (repaired.length) log.warn('RouteRepaired', { workloadId, route: expected, rules: repaired });
     }
@@ -659,6 +668,8 @@ export function createController({
     const cfg = await effective(stored, known, ctx?.levels);
     const seen = {};
     const run = await reconcile(cfg, ctx, known, seen);
+    // Down and claimed by a forced offboarding (the reconcile left it too): no retry of its wake, no release of its backends.
+    if (run && run.state !== STATES.AWAKE && beingOffboarded(run, now())) return { state: run.state };
     // Its levels unreadable (never read here): no decision on an idle window it may not have, nor a retry of a failed wake.
     if (cfg.levelsUnreadable) {
       if (isStandalone(cfg) && retryDue(run, now())) await holdRetry(cfg.workloadId, run);

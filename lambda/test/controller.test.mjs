@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { createController } from '../src/lib/controller-core.mjs';
 import { currentTarget } from '../src/lib/route.mjs';
 import { STATES } from '../src/lib/state.mjs';
+import { OFFBOARD_HOLD_MS } from '../src/lib/forced-offboard.mjs';
 import { createManagerSettings } from '../src/lib/manager-settings.mjs';
 import { asgGroup, ecsService, fakeAppScaling, fakeEcs, fakeKubernetes, fakeRds, fakeRdsTagging, fakeTagging, fakeAutoScaling, fakeClock, fakeCloudWatch, fakeEc2, fakeElbv2, fakeStore, k8sConfig, k8sCustomerIngress, k8sGroupedConfig, k8sNode, k8sOwner, k8sPod, routeOf, silentLog, testConfig } from './fakes.mjs';
 import { dormetoIngress, weightsOf } from '../src/lib/kube-route.mjs';
@@ -329,6 +330,62 @@ test('check wakes an asleep workload when a rule forwarding to its target group 
   assert.equal(s.store.state.run.state, STATES.WAKING);
   assert.ok(s.invocations.some((i) => i.action === 'wake' && i.workloadId === 'demo'));
   assert.ok(warnings.some(([e]) => e === 'WokenForRuleIssues'));
+});
+
+// A forced offboarding (lib/forced-offboard.mjs) gives the rules back while the workload is down: the check would wake it for them.
+test('check leaves alone a workload a forced offboarding claimed: not woken for its rules, no route repaired, no state inferred; a claim 10 minutes old no longer holds', async () => {
+  const claimed = (run, options) => {
+    const s = setup({ run, cfg: TWO_RULES, ...options });
+    s.store.state.run.offboardingAt = s.clock.now() - 1000;
+    return s;
+  };
+  // Asleep, its rules given back (no longer instrumented): they send requests to the stopped backend, which stays down.
+  const asleep = claimed({ state: STATES.ASLEEP }, { instance: 'stopped', target: 'waker' });
+  const warnings = recordWarnings(asleep);
+  asleep.elbv2.state.rules.set('arn:rule/new', { actions: appOnly(asleep.cfg), priority: '19', tags: {} });
+  const [result] = await asleep.handler({ action: 'check' });
+  assert.equal(result.error, undefined);
+  assert.equal(asleep.store.state.run.state, STATES.ASLEEP);
+  assert.equal(asleep.invocations.some((i) => i.action === 'wake'), false);
+  assert.deepEqual(warnings.filter(([e]) => e === 'WokenForRuleIssues'), []);
+  // Its claim older than the hold (an offboarding nothing finished): woken for its rules, as before.
+  asleep.store.state.run.offboardingAt = asleep.clock.now() - OFFBOARD_HOLD_MS;
+  await asleep.handler({ action: 'check' });
+  assert.equal(asleep.store.state.run.state, STATES.WAKING);
+  assert.ok(warnings.some(([e]) => e === 'WokenForRuleIssues'));
+
+  // Failed with a rule on the application: the route is not written back to the waker.
+  const failed = claimed({ state: STATES.FAILED, failedAt: 0 }, { instance: 'stopped', healthy: 0, target: 'waker' });
+  failed.elbv2.state.rules.get('arn:rule/main').actions = appOnly(failed.cfg).map((a) => ({ ...a, ForwardConfig: { TargetGroups: [{ TargetGroupArn: failed.cfg.appTargetGroupArn, Weight: 1 }, { TargetGroupArn: failed.cfg.wakerTargetGroupArn, Weight: 0 }] } }));
+  await failed.handler({ action: 'check' });
+  assert.equal(currentTarget(failed.elbv2.state.rules.get('arn:rule/main').actions, failed.cfg), 'app');
+  assert.equal(failed.store.state.run.state, STATES.FAILED, 'not inferred asleep from its stopped backend');
+  assert.deepEqual(failed.invocations, [], 'no release of its backends asked, though its idle window has passed since the failure');
+
+  // Its backend running and healthy (a Kubernetes owner given its replicas back): not taken for a wake outside Dormeto.
+  const up = claimed({ state: STATES.ASLEEP }, { instance: 'running', healthy: 1, target: 'waker' });
+  await up.handler({ action: 'check' });
+  assert.equal(up.store.state.run.state, STATES.ASLEEP);
+  assert.equal(routeOf(up.elbv2, up.cfg), 'waker');
+
+  // An awake workload with an old claim (woken since an offboarding nothing finished) is checked as any other.
+  const awake = claimed({ state: STATES.AWAKE, awakeSince: 0 }, { instance: 'stopped', healthy: 0 });
+  await awake.handler({ action: 'check' });
+  assert.equal(awake.store.state.run.state, STATES.ASLEEP, 'its stopped backend is seen');
+});
+
+test('check: a forced offboarding that claims the run while the check reads its rules is seen before the wake for them', async () => {
+  const s = setup({ run: { state: STATES.ASLEEP }, instance: 'stopped', target: 'waker', cfg: TWO_RULES });
+  s.elbv2.state.rules.set('arn:rule/new', { actions: appOnly(s.cfg), priority: '19', tags: {} });
+  // The claim lands after the check read the run: at its first read of the rules.
+  const describe = s.elbv2.describeRules;
+  s.elbv2.describeRules = async (input) => {
+    s.store.state.run.offboardingAt = s.clock.now();
+    return describe.call(s.elbv2, input);
+  };
+  await s.handler({ action: 'check' });
+  assert.equal(s.store.state.run.state, STATES.ASLEEP);
+  assert.equal(s.invocations.some((i) => i.action === 'wake'), false);
 });
 
 test('an asleep workload whose target group has no rule (or no load balancer) is not woken', async () => {

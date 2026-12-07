@@ -88,6 +88,13 @@ A nap took about 55 s with the warm pool and 77–107 s without.
   running, which a scale to 0 needs.
 - **One workload per group**, since the tag holds one workload id.
 - **Discovery off in static mode.** A Terraform `workload` module with `instance_ids` set does not look for groups.
+- **A forced offboarding leaves the group at 0.** Not released yet: router 0.46.0. The onboarder's `offboard` with
+  `force: true` offboards an asleep or failed workload without waking it. The onboarder's role cannot size a group or
+  resume its processes, so the group stays as the nap left it, and the answer names it under `left`, with the sizes
+  the nap recorded, and says what to put back under `notGivenBack`: `Auto Scaling group shop-asg is at 0 instances, its
+  processes AlarmNotification, ScheduledActions and AZRebalance suspended: set its minimum size back to 1 and its
+  desired capacity to 2, and resume these processes`.
+  The [README](../../README.md) has the answer, the two states refused and the check's hold.
 
 ## Setup
 

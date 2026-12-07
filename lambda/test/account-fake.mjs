@@ -1,6 +1,8 @@
 // An in-memory AWS account and region for the onboarding tests, with the errors AWS returns: a customer's load balancer,
 // target groups, rules, instances, Auto Scaling groups, ECS services and databases, the router's waker function
 // permissions, and a multi-workload router table.
+import { matches } from '../src/lib/state.mjs';
+
 const REGION = 'eu-west-1';
 const ACCOUNT = '111122223333';
 export const LB = `arn:aws:elasticloadbalancing:${REGION}:${ACCOUNT}:loadbalancer/app/shop/50dc6c495c0c9188`;
@@ -329,6 +331,16 @@ export function fakeAccount() {
       if (items.has(`${id}/RUN`)) return false;
       items.set(`${id}/RUN`, { state: 'AWAKE', version: 0, awakeSince: at, holders: 0, wakeCount: 0 });
       return true;
+    },
+    // A conditional write of the run, as the store's (lib/state.mjs): null when its state is not the one asked.
+    async transition(id, { cond, set = {}, remove = [] }) {
+      call('transition');
+      const run = items.get(`${id}/RUN`);
+      if (!run || !matches(run, cond)) return null;
+      Object.assign(run, structuredClone(set));
+      for (const name of remove) delete run[name];
+      run.version = (run.version ?? 0) + 1;
+      return structuredClone(run);
     },
     async deleteWorkload(id) { call('deleteWorkload'); for (const k of [...items.keys()]) if (k.startsWith(`${id}/`)) items.delete(k); },
     async putDrift(id, event) { call('putDrift'); items.set(`${id}/DRIFT#${event.at}#${items.size}`, structuredClone(event)); },

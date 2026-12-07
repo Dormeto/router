@@ -231,6 +231,58 @@ test('an asleep Kubernetes workload whose replicas cannot be given back is not o
   assert.ok(await s.a.store.getConfig(s.id));
 });
 
+// --- With force (lib/forced-offboard.mjs): the replicas are given back where the cluster answers, nothing waited for, nothing stopping it ---
+
+test('with force, an asleep Kubernetes workload gets its replicas back with no wait for a healthy pod, its switch goes, and its stopped database is named as left', async () => {
+  const s = setup({ scaledObjects: [{ metadata: { name: 'web-scaler', namespace: 'demo' }, spec: { scaleTargetRef: { name: 'web' }, minReplicaCount: 1 } }] });
+  await asleep(s, grouped());
+  const run = s.a.items.get(`${s.id}/RUN`);
+  run.napBackends = JSON.stringify([...JSON.parse(run.napBackends), { kind: 'rds-instance', id: 'web-db' }]);
+  // No healthy target yet: without force, the offboarding waits for one before the switch goes.
+  s.a.state.targetGroups.get(s.tg).targets = [];
+  s.a.state.calls.length = 0;
+  const answer = await s.onboarding.offboard({ workloadId: s.id, by: 'alice', force: true });
+  assert.deepEqual(answer.steps.slice(0, 2).map((x) => [x.name, x.status, x.detail]), [['restore replicas', 'done', 'Deployment demo/web: 2 replicas'], ['Kubernetes switch', 'done', `Ingress demo/dormeto-${s.id} removed`]]);
+  assert.deepEqual(answer.steps.filter((x) => x.status === 'failed'), []);
+  assert.deepEqual([answer.left, answer.notGivenBack], [[{ kind: 'rds-instance', id: 'web-db' }], ['RDS instance web-db is stopped: start it']]);
+  assert.equal(s.k8s.state.owners[0].spec.replicas, 2);
+  assert.deepEqual(s.k8s.state.scaledObjects[0].metadata.annotations, {});
+  assert.ok(s.a.state.calls.filter((c) => c === 'describeTargetHealth').length <= 2, 'no wait on the target group');
+  assert.ok(!s.k8s.state.ingresses.some((i) => i.metadata.name.startsWith('dormeto-')));
+  assert.deepEqual([...s.a.items.keys()], []);
+});
+
+test('with force, a Kubernetes workload whose replicas cannot be given back is offboarded all the same: its owner is named as left, with what to put back', async () => {
+  const s = setup();
+  await asleep(s, grouped());
+  s.k8s.state.owners = [];
+  const answer = await s.onboarding.offboard({ workloadId: s.id, by: 'alice', force: true });
+  const [replicas, ...others] = answer.steps;
+  assert.deepEqual([replicas.name, replicas.status], ['restore replicas', 'failed']);
+  assert.match(replicas.detail, /^Deployment demo\/web: .*not found/);
+  assert.deepEqual(others.filter((x) => x.status === 'failed'), []);
+  assert.deepEqual(answer.left, [{ kind: 'k8s', id: 'eks-demo/demo/Deployment/web', cluster: 'eks-demo', namespace: 'demo', owner: { kind: 'Deployment', name: 'web' }, replicas: 2 }]);
+  assert.deepEqual(answer.notGivenBack, ['Deployment demo/web is at 0 replicas: scale it back to 2']);
+  assert.ok(!s.k8s.state.ingresses.some((i) => i.metadata.name.startsWith('dormeto-')));
+  assert.deepEqual([...s.a.items.keys()], []);
+});
+
+test('with force, a failed lone Ingress workload gets its Ingress back exactly as it was; a waking one is refused, nothing written in the cluster', async () => {
+  const lone = k8sCustomerIngress();
+  delete lone.metadata.annotations[`${ALB}group.name`];
+  const s = setup({ ingress: structuredClone(lone) });
+  await asleep(s, { ...grouped(), switch: 'patched-ingress', ingress: { name: 'web', ruleIndex: 1, service: { name: 'web', port: { number: 80 } } } });
+  s.a.items.get(`${s.id}/RUN`).state = 'WAKING';
+  await assert.rejects(s.onboarding.offboard({ workloadId: s.id, by: 'alice', force: true }), { message: `cannot offboard ${s.id}: it is WAKING, try again once it is done` });
+  assert.deepEqual(k8sWrites(s.k8s), []);
+  s.a.items.get(`${s.id}/RUN`).state = 'FAILED';
+  const answer = await s.onboarding.offboard({ workloadId: s.id, by: 'alice', force: true });
+  assert.deepEqual([answer.left, answer.notGivenBack], [[], undefined]);
+  const { resourceVersion, ...metadata } = s.k8s.state.ingresses[0].metadata;
+  assert.deepEqual({ ...s.k8s.state.ingresses[0], metadata }, lone);
+  assert.equal(s.k8s.state.owners[0].spec.replicas, 2);
+});
+
 // A KEDA ScaledObject that scales the owner to zero itself (Google Cloud's F13, the same sentence on both clouds).
 const KEDA_TO_ZERO = 'KEDA scales Deployment demo/web to zero itself (minReplicaCount: 0): set it to 1 or more for Dormeto to nap it';
 const scaler = (minReplicaCount, target = { name: 'web' }) => ({ metadata: { name: 'web-scaler', namespace: 'demo' }, spec: { scaleTargetRef: target, ...(minReplicaCount === undefined ? {} : { minReplicaCount }) } });

@@ -144,3 +144,12 @@ annotation and the patched paths' backends. The onboarding dialog gives the snip
   IngressGroup.
 - **Only requests through the load balancer wake the workload.** Calls from inside the cluster to the Service do not.
 - **Wake timeout.** 600 s by default (the levels' built-in; the manager's onboarding leaves it to them), 1800 s with a database companion.
+- **A forced offboarding gives the replicas back, and waits for no pod.** Not released yet: router 0.46.0. An asleep or
+  failed Kubernetes workload is offboarded without `force` too: its replicas are given back, KEDA unpaused, and the switch
+  goes once a pod is healthy. With `force: true`, the onboarder's `offboard` gives the replicas back and removes the switch
+  at once, and replicas it cannot give back (the cluster no longer answers, the owner is gone) stop nothing: the step
+  `restore replicas` is `failed`, the owner is named under `left`, and `notGivenBack` says what to do: `Deployment demo/web
+  is at 0 replicas: scale it back to 2`, with the ScaledObject's annotation to remove first when KEDA is paused. The
+  workload's stopped databases are named there too. The switch itself needs the cluster for an Ingress: when it cannot be
+  given back, the offboarding is left incomplete, as without `force`.
+  The [README](../../README.md) has the answer, the two states refused and the check's hold.

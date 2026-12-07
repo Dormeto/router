@@ -75,6 +75,12 @@ workload sleeps and stops it again (`DatabaseRestopped` in the controller's logs
   replicas, or a cluster in an Aurora global database.
 - **A workload's databases always wake first**, all of them, even when the application could answer some requests
   without them.
+- **A forced offboarding leaves the databases stopped.** Not released yet: router 0.46.0. The onboarder's `offboard` with
+  `force: true` offboards an asleep or failed workload without waking it: its databases are untagged and stay stopped,
+  since the onboarder's role starts none. The answer names each under `left` and under `notGivenBack`: `RDS instance
+  shop-db is stopped: start it`. AWS starts a stopped database by itself after 7 days, and nothing stops it again once
+  the workload is offboarded.
+  The [README](../../README.md) has the answer, the two states refused and the check's hold.
 
 ## Setup
 

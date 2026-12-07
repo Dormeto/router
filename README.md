@@ -513,7 +513,7 @@ the router's permission is created first; the per-workload `alb-<id>` statements
 removes those of manager workloads; the `workload` module only forgets its own, remove them by hand if wanted). Onboarding tags the backends
 `dormeto:workload` (with the marker `dormeto:tagged = onboarder`), creates and registers the waker target group, writes
 the configuration and covers every rule forwarding to the target group; each step finds what exists first, and a failed
-onboarding of a new workload is undone. Offboarding (the workload awake) removes only what onboarding added: shadows,
+onboarding of a new workload is undone. Offboarding (the workload awake, or with `force`, below) removes only what onboarding added: shadows,
 rules back to a plain forward, waker target group, permission, the tags carrying the marker, the configuration. A
 workload written by the `workload` module is refused (remove the module instead). A standalone workload (router
 0.42.0) is onboarded from its resource: `preview` and `onboard` take `resourceArn` in place of `targetGroupArn`,
@@ -545,6 +545,75 @@ A `databases` entry names its database, `{ kind, id }`: `kind` is `rds-instance`
 list too (`databases: must be a list of { kind, id } entries`), with the flag or without. Before, RDS answered every
 instance of the region for such an entry and the onboarder took the first as the companion; the manager's API has
 refused one since manager 0.24.0. Offboarding still untags what an earlier onboarding tagged that way.
+
+**A forced offboarding.** Not released yet: router 0.46.0. `offboard` takes `force: true` (the boolean; any other value
+is not read) for a workload that is down, `ASLEEP` or `FAILED`, and that cannot or should not be woken first. Everything
+the onboarding added goes, as for an awake workload: the shadows and the rules back to a plain forward, or the Kubernetes
+switch, the waker target group, the tags, the stored items. The backends stay down: the onboarder's role starts nothing
+and sizes nothing, and a forced offboarding needs no right it did not have. The one thing it puts back is a Kubernetes
+owner's replicas, with KEDA's pause (the step `restore replicas`), with no wait for a healthy pod, where the plain
+offboarding of an asleep Kubernetes workload waits for one.
+
+The answer is `{ steps, left, notGivenBack }`, in Google Cloud's field names. `left` names each backend the last nap
+recorded as stopped, by its record: `kind`, `id`, and what the nap recorded of it (a group's `name`, `min`, `max` and
+`desired`; a service's `cluster`, `desired` and `scalable`; an owner's `cluster`, `namespace`, `owner`, `replicas` and
+`keda`; `hibernated: true` for an instance the nap hibernated). `notGivenBack` has one sentence for each, saying what
+its owner puts back:
+
+- an EC2 instance: `instance i-0aaa is stopped: start it`, or `instance i-0aaa is stopped, hibernated: start it`;
+- an Auto Scaling group: `Auto Scaling group shop-asg is at 0 instances, its processes AlarmNotification,
+  ScheduledActions and AZRebalance suspended: set its minimum size back to 1 and its desired capacity to 2, and resume
+  these processes`;
+- an ECS service: `ECS service shop/shop-svc is at 0 tasks, its scalable target at a minimum of 0 with its scaling
+  suspended: set its desired count back to 2 and the target's minimum to 1, and resume its scaling`, or, with no
+  scalable target, `ECS service shop/jobs is at 0 tasks: set its desired count back to 1`;
+- a database: `RDS instance shop-db is stopped: start it`, `RDS cluster ledger is stopped: start it`;
+- a Kubernetes owner whose replicas could not be given back (the cluster no longer answers, the owner is gone; the
+  step `restore replicas` is then `failed`, and stops nothing): `Deployment demo/web is at 0 replicas: scale it back
+  to 2`, or, with KEDA, `Deployment demo/web is at 0 replicas, its ScaledObject demo/web-scaler paused at 0: remove the
+  annotation autoscaling.keda.sh/paused-replicas of the ScaledObject, then scale the Deployment back to 2`.
+
+```json
+{
+  "steps": [
+    { "name": "restore rules", "status": "done" },
+    { "name": "waker target group", "status": "done", "detail": "dmt-dev-shop" },
+    { "name": "invoke permission", "status": "skipped" },
+    { "name": "untag backends", "status": "done", "detail": "Auto Scaling group shop-asg, RDS instance shop-db" },
+    { "name": "workload configuration", "status": "done" }
+  ],
+  "left": [
+    { "kind": "asg", "id": "shop-asg", "name": "shop-asg", "min": 1, "max": 4, "desired": 2 },
+    { "kind": "rds-instance", "id": "shop-db" }
+  ],
+  "notGivenBack": [
+    "Auto Scaling group shop-asg is at 0 instances, its processes AlarmNotification, ScheduledActions and AZRebalance suspended: set its minimum size back to 1 and its desired capacity to 2, and resume these processes",
+    "RDS instance shop-db is stopped: start it"
+  ]
+}
+```
+
+The answer also has `fallbacks`, `[{ instance, from, to }]`, when instances are still on a fallback type. `left` is
+the record of the last nap, not a reading of AWS: after a failed wake, some of what it names may already run. A run
+with no record of its nap, or with one that cannot be read, is offboarded all the same: `left` is empty, and
+`notGivenBack` says `what the nap of <id> stopped is not recorded: see which of its backends and databases run, and at
+which size`.
+
+Without `force`, nothing changes: a workload that is not awake is refused in the words of before (`cannot offboard
+<id>: it is <state>, wake it first`), and the manager wakes it, then offboards it. A workload Terraform wrote is refused
+with `force` as without. With `force`, an awake workload is offboarded as without it (`{ steps }`), and so is a
+standalone workload whose resource is gone. A wake or a nap in flight is refused even with `force` (`conflict`: `cannot
+offboard <id>: it is <WAKING or NAPPING>, try again once it is done`): the controller would write the route after the
+rules were given back, and start or stop backends the answer had named. It ends by itself, and the check ends one whose
+invocation stopped. Google Cloud's forced offboarding goes through in these two states.
+
+Before it changes anything, a forced offboarding claims the run for the state it read (`offboardingAt`; a run whose
+state changed since is refused, `conflict`). The check then leaves the claimed workload alone for 10 minutes: it is not
+woken for its rules, which are no longer instrumented, no route is repaired, no state is inferred from its backends,
+and a failed one is neither retried nor released.
+The run is read again before the stored items go: a wake that a request started meanwhile is refused as above with the
+items kept, and the same request, once the workload is awake, is a plain offboarding. An offboarding left incomplete
+keeps the run: run again with `force`, it names what is left.
 
 **Workload tags (router 0.30.0):** Dormeto's own labels on a workload, key and value (`team = payments`, `env = staging`),
 never AWS tags: the manager groups workloads and grants access by them. At most 50 per workload; a key of 1 to 128
